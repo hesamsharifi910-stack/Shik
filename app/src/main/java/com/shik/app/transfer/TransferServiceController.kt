@@ -13,7 +13,9 @@ object TransferServiceController {
         nonce: String,
         sessionKey: ByteArray,
         expiresAtMillis: Long,
-        peerName: String
+        peerName: String,
+        localAvatarId: String = "blue",
+        localPhotoUri: String? = null
     ) {
         require(sessionKey.size == 32)
         ReceiverServiceKeyStore.set(nonce, sessionKey)
@@ -24,11 +26,13 @@ object TransferServiceController {
             putExtra(ShikTransferService.EXTRA_NONCE, nonce)
             putExtra(ShikTransferService.EXTRA_EXPIRES_AT, expiresAtMillis)
             putExtra(ShikTransferService.EXTRA_PEER_NAME, peerName)
+            putExtra(ShikTransferService.EXTRA_LOCAL_AVATAR_ID, localAvatarId)
+            putExtra(ShikTransferService.EXTRA_LOCAL_PHOTO_URI, localPhotoUri.orEmpty())
         }
         try {
             ContextCompat.startForegroundService(context, intent)
         } catch (error: Throwable) {
-            ReceiverServiceKeyStore.clear()
+            ReceiverServiceKeyStore.clearIfMatches(nonce)
             sessionKey.fill(0)
             throw error
         } finally {
@@ -44,7 +48,10 @@ object TransferServiceController {
         sessionKey: ByteArray,
         expiresAtMillis: Long,
         peerName: String,
-        senderName: String = "Shik"
+        peerAvatarId: String = "blue",
+        senderName: String = "Shik",
+        senderAvatarId: String = "blue",
+        senderPhotoUri: String? = null
     ) {
         require(sessionKey.size == 32)
         SenderSessionStore.set(nonce, sessionKey, expiresAtMillis)
@@ -55,7 +62,10 @@ object TransferServiceController {
             putExtra(ShikTransferService.EXTRA_NONCE, nonce)
             putExtra(ShikTransferService.EXTRA_EXPIRES_AT, expiresAtMillis)
             putExtra(ShikTransferService.EXTRA_PEER_NAME, peerName)
+            putExtra(ShikTransferService.EXTRA_PEER_AVATAR_ID, peerAvatarId)
             putExtra(ShikTransferService.EXTRA_LOCAL_USER_NAME, senderName)
+            putExtra(ShikTransferService.EXTRA_LOCAL_AVATAR_ID, senderAvatarId)
+            putExtra(ShikTransferService.EXTRA_LOCAL_PHOTO_URI, senderPhotoUri.orEmpty())
         }
         try {
             ContextCompat.startForegroundService(context, intent)
@@ -69,7 +79,6 @@ object TransferServiceController {
 
     fun stop(context: Context) {
         context.stopService(Intent(context, ShikTransferService::class.java))
-        ReceiverServiceKeyStore.clear()
         SenderSessionStore.clear()
     }
 }

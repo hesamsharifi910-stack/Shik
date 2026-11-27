@@ -6,11 +6,14 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -43,20 +46,20 @@ private val tutorialPages = listOf(
     TutorialPageContent(
         titleFa = "انتخاب و ارسال فایل",
         titleEn = "Select and send files",
-        descriptionFa = "دسته‌بندی موردنظر را باز کن، فایل‌ها را انتخاب کن و دکمه ارسال را بزن.",
-        descriptionEn = "Open a category, select the items you need, and tap Send."
+        descriptionFa = "برنامه‌ها، عکس‌ها، ویدئوها، فایل‌ها یا مخاطبین را انتخاب کن و در حین انتقال هم موارد تازه به صف اضافه کن.",
+        descriptionEn = "Pick apps, photos, videos, files, or contacts—and add more items anytime even mid-transfer."
     ),
     TutorialPageContent(
-        titleFa = "اتصال با QR",
-        titleEn = "Connect with QR",
-        descriptionFa = "گیرنده صفحه دریافت را باز می‌کند. QR را اسکن کن و هویت دستگاه مقصد را بررسی کن.",
-        descriptionEn = "The receiver opens Receive. Scan its QR code and verify the destination device."
+        titleFa = "اتصال امن با QR",
+        titleEn = "Connect securely with QR",
+        descriptionFa = "گیرنده کد QR را تولید می‌کند. فرستنده با دوربین کد را اسکن و رمز اتصال دستگاه گیرنده را تأیید می‌کند.",
+        descriptionEn = "The receiver generates a local QR code. Scan it with the camera and confirm the receiver's connection password."
     ),
     TutorialPageContent(
-        titleFa = "تأیید و انتقال امن",
-        titleEn = "Verify and transfer",
-        descriptionFa = "رمز اتصال را تأیید کن و تا پایان انتقال، وضعیت و سرعت را در برنامه دنبال کن.",
-        descriptionEn = "Verify the connection password and follow transfer progress and speed in the app."
+        titleFa = "نمایش زنده و کنترل هر فایل",
+        titleEn = "Live per-item control",
+        descriptionFa = "درصد پیشرفت هر فایل، سرعت لحظه‌ای و پروفایل طرف مقابل را ببین و هر مورد را جداگانه لغو یا مدیریت کن.",
+        descriptionEn = "Track each item's exact progress, inspect your peer's profile in the corner, or cancel queued items individually."
     )
 )
 
@@ -68,7 +71,10 @@ fun TutorialScreen(onFinish: () -> Unit) {
     val page = tutorialPages[currentPage]
 
     Column(
-        modifier = Modifier.fillMaxSize().padding(horizontal = 22.dp, vertical = 24.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .padding(horizontal = 22.dp, vertical = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Text(

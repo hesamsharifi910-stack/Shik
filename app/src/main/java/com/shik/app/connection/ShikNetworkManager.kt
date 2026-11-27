@@ -135,7 +135,16 @@ class ShikNetworkManager(context: Context) {
                 stopRequested = true
                 hotspotCallback = null
                 hotspotReservation = null
-                deliver(Result.failure(IllegalStateException("Local-only hotspot failed (reason $reason).")))
+                val detail = when (reason) {
+                    WifiManager.LocalOnlyHotspotCallback.ERROR_INCOMPATIBLE_MODE ->
+                        "Turn off your regular mobile hotspot/tethering first, then try again."
+                    WifiManager.LocalOnlyHotspotCallback.ERROR_TETHERING_DISALLOWED ->
+                        "Local hotspot is restricted by device policy."
+                    WifiManager.LocalOnlyHotspotCallback.ERROR_NO_CHANNEL ->
+                        "No Wi-Fi channel is currently available for local hotspot."
+                    else -> "Local-only hotspot failed (reason $reason)."
+                }
+                deliver(Result.failure(IllegalStateException(detail)))
             }
 
             override fun onStopped() {
@@ -251,7 +260,7 @@ class ShikNetworkManager(context: Context) {
 
         networkCallback = callback
         try {
-            connectivityManager.requestNetwork(request, callback, NETWORK_REQUEST_TIMEOUT_MS, mainHandler)
+            connectivityManager.requestNetwork(request, callback, mainHandler, NETWORK_REQUEST_TIMEOUT_MS)
         } catch (t: Throwable) {
             networkCallback = null
             if (delivered.compareAndSet(false, true)) onResult(Result.failure(t))
@@ -307,6 +316,11 @@ class ShikNetworkManager(context: Context) {
             if (matches.size == 1) return@runCatching matches.single()
             if (matches.size > 1) return@runCatching null
         }
+        val preferredPrefixes = listOf("ap", "softap", "swlan", "p2p", "wlan")
+        for (prefix in preferredPrefixes) {
+            val matches = entries.filter { it.first.startsWith(prefix) }.map { it.second }.distinct()
+            if (matches.size == 1) return@runCatching matches.single()
+        }
         entries.map { it.second }.distinct().singleOrNull()
     }.getOrNull()
 
@@ -321,7 +335,7 @@ class ShikNetworkManager(context: Context) {
     companion object {
         const val DEFAULT_PORT = 45872
         private const val ADDRESS_DISCOVERY_TIMEOUT_MS = 15_000L
-        private const val ADDRESS_DISCOVERY_INTERVAL_MS = 250L
+        private const val ADDRESS_DISCOVERY_INTERVAL_MS = 200L
         private const val NETWORK_REQUEST_TIMEOUT_MS = 60_000
     }
 }

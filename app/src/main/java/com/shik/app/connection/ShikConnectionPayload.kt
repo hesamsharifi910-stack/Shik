@@ -12,7 +12,8 @@ data class ShikConnectionPayload(
     val port: Int,
     val receiverUsername: String,
     val issuedAtEpochSeconds: Long,
-    val nonce: String
+    val nonce: String,
+    val receiverAvatarId: String = "blue"
 ) {
     init {
         require(ssid.isNotBlank() && ssid.length <= 32)
@@ -42,6 +43,7 @@ data class ShikConnectionPayload(
         put("receiverUsername", receiverUsername)
         put("issuedAt", issuedAtEpochSeconds)
         put("nonce", nonce)
+        put("receiverAvatarId", receiverAvatarId.take(24).ifBlank { "blue" })
         put("version", 1)
     }
 
@@ -59,7 +61,8 @@ data class ShikConnectionPayload(
                 port = json.getInt("port"),
                 receiverUsername = json.getString("receiverUsername"),
                 issuedAtEpochSeconds = json.getLong("issuedAt"),
-                nonce = json.getString("nonce")
+                nonce = json.getString("nonce"),
+                receiverAvatarId = json.optString("receiverAvatarId", "blue").ifBlank { "blue" }
             )
         }
     }

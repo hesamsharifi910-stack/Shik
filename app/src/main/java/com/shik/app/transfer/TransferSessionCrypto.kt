@@ -103,6 +103,16 @@ object ReceiverSessionRegistry {
     }
 
     @Synchronized
+    fun clearIfMatches(nonceBase64: String) {
+        val current = entry ?: return
+        val candidate = runCatching { Base64.getDecoder().decode(nonceBase64) }.getOrNull() ?: return
+        if (TransferSessionCrypto.constantTimeEquals(current.nonceBytes, candidate)) {
+            clear()
+        }
+        candidate.fill(0)
+    }
+
+    @Synchronized
     fun clear() {
         entry?.nonceBytes?.fill(0)
         entry?.key?.fill(0)

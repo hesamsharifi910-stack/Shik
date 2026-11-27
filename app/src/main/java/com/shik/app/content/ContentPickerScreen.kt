@@ -21,12 +21,15 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -106,7 +109,8 @@ private const val TAB_CONTACTS = 4
 @Composable
 fun ContentPickerScreen(
     onBack: () -> Unit,
-    onSendSelected: (List<ShikContentItem>) -> Unit
+    onSendSelected: (List<ShikContentItem>) -> Unit,
+    isAppendMode: Boolean = false
 ) {
     val context = LocalContext.current
     BackHandler(onBack = onBack)
@@ -208,12 +212,16 @@ fun ContentPickerScreen(
     val pagerState = androidx.compose.foundation.pager.rememberPagerState(pageCount = { 5 })
 
     Column(
-        modifier = Modifier.fillMaxSize().background(ShikColors.IceBackground)
+        modifier = Modifier
+            .fillMaxSize()
+            .background(ShikColors.IceBackground)
+            .windowInsetsPadding(WindowInsets.safeDrawing)
     ) {
         PickerHeader(
             onBack = onBack,
             onRefresh = { refreshCounter++ },
-            isLoading = isLoading
+            isLoading = isLoading,
+            isAppendMode = isAppendMode
         )
 
         val tabs = listOf(
@@ -291,6 +299,7 @@ fun ContentPickerScreen(
         SelectionBottomBar(
             selectedCount = selectedItems.size,
             selectedBytes = selectedBytes,
+            isAppendMode = isAppendMode,
             onClear = { selectedIds.clear() },
             onSend = { onSendSelected(selectedItems) }
         )
@@ -302,23 +311,25 @@ private fun toggleSelection(item: ShikContentItem, selectedIds: MutableList<Stri
 }
 
 @Composable
-private fun PickerHeader(onBack: () -> Unit, onRefresh: () -> Unit, isLoading: Boolean) {
+private fun PickerHeader(onBack: () -> Unit, onRefresh: () -> Unit, isLoading: Boolean, isAppendMode: Boolean) {
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        IconButton(onClick = onBack) {
+        IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
             Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = shikString("بازگشت", "Back"), tint = ShikColors.DeepBlue)
         }
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                shikString("انتخاب محتوا", "Choose content"),
+                if (isAppendMode) shikString("افزودن به انتقال فعلی", "Add to active transfer")
+                else shikString("انتخاب محتوا", "Choose content"),
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold,
                 color = ShikColors.DeepBlue
             )
             Text(
-                shikString("موارد دلخواهت را برای ارسال انتخاب کن", "Select the items you want to send"),
+                if (isAppendMode) shikString("فایل‌های تازه بلافاصله به صف ارسال اضافه می‌شوند", "New items will be appended to the live queue")
+                else shikString("موارد دلخواهت را برای ارسال انتخاب کن", "Select the items you want to send"),
                 style = MaterialTheme.typography.bodySmall,
                 color = ShikColors.TextSecondary
             )
@@ -718,6 +729,7 @@ private fun MediaGridTile(
 private fun SelectionBottomBar(
     selectedCount: Int,
     selectedBytes: Long,
+    isAppendMode: Boolean,
     onClear: () -> Unit,
     onSend: () -> Unit
 ) {
@@ -743,7 +755,10 @@ private fun SelectionBottomBar(
             shape = RoundedCornerShape(15.dp),
             colors = ButtonDefaults.buttonColors(containerColor = ShikColors.RoyalBlue)
         ) {
-            Text(shikString("ارسال", "Send"))
+            Text(
+                if (isAppendMode) shikString("افزودن به صف", "Add to queue")
+                else shikString("ارسال", "Send")
+            )
         }
     }
 }

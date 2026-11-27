@@ -16,10 +16,10 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
-import androidx.compose.ui.layout.ContentScale
 
 private val avatarColors = mapOf(
     "blue" to Color(0xFF1E50FF),
@@ -39,6 +39,32 @@ fun ProfileAvatar(
         AsyncImage(
             model = photoUri,
             contentDescription = "Profile picture",
+            modifier = modifier.size(size).clip(CircleShape),
+            contentScale = ContentScale.Crop
+        )
+    } else {
+        PresetAvatarView(avatarId = avatarId, modifier = modifier, size = size)
+    }
+}
+
+@Composable
+fun PeerProfileAvatar(
+    photoBytes: ByteArray?,
+    photoUri: String?,
+    avatarId: String,
+    contentDescription: String,
+    modifier: Modifier = Modifier,
+    size: Dp = 40.dp
+) {
+    val model: Any? = when {
+        photoBytes != null && photoBytes.isNotEmpty() -> photoBytes
+        !photoUri.isNullOrBlank() -> photoUri
+        else -> null
+    }
+    if (model != null) {
+        AsyncImage(
+            model = model,
+            contentDescription = contentDescription,
             modifier = modifier.size(size).clip(CircleShape),
             contentScale = ContentScale.Crop
         )
@@ -89,7 +115,7 @@ fun AvatarSelector(selectedAvatarId: String, onSelect: (String) -> Unit) {
                 modifier = Modifier
                     .size(58.dp)
                     .border(
-                        width = if (selectedAvatarId == avatarId) 2.dp else 1.dp,
+                        width = if (selectedAvatarId == avatarId) 2.5.dp else 1.dp,
                         color = if (selectedAvatarId == avatarId) MaterialTheme.colorScheme.primary else Color(0x3390A7D8),
                         shape = CircleShape
                     )

@@ -22,6 +22,11 @@ object ReceiverServiceKeyStore {
     }
 
     @Synchronized
+    fun clearIfMatches(nonceBase64: String) {
+        if (nonce == nonceBase64) clear()
+    }
+
+    @Synchronized
     fun clear() {
         key?.fill(0)
         key = null

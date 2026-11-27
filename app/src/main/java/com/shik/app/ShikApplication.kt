@@ -5,7 +5,7 @@ import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
-import coil.video.VideoFrameDecoder
+import coil.decode.VideoFrameDecoder
 
 /** Shared Coil loader with bounded caches and video-frame thumbnail support. */
 class ShikApplication : Application(), ImageLoaderFactory {

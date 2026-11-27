@@ -49,7 +49,7 @@ fun ConnectionReadyScreen(
         Text(shikString("اتصال Wi-Fi محلی برقرار شد", "Local Wi-Fi connected"), style = MaterialTheme.typography.headlineSmall, color = Color(0xFF174B93), modifier = Modifier.padding(top = 22.dp))
         Text(shikString("شبکه گیرنده: $receiverName", "Receiver: $receiverName"), style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 8.dp))
         Text(
-            shikString("اتصال Wi‑Fi محلی تأیید شد. دسترس‌پذیری سرویس شیک روی گوشی مقابل و انتقال واقعی فایل در فاز ۶ با نشست TCP احراز هویت‌شده بررسی می‌شود.", "The local Wi-Fi association is active. Shik service reachability and file transfer will be verified in Phase 6 using an authenticated TCP session."),
+            shikString("اتصال Wi‑Fi محلی تأیید شد. نشست انتقال رمزنگاری‌شده با گوشی مقابل آماده است.", "The local Wi-Fi association is active and ready for encrypted file transfer."),
             textAlign = TextAlign.Center,
             color = Color(0xFF61718C),
             modifier = Modifier.padding(top = 10.dp, bottom = 20.dp)

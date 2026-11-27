@@ -1,7 +1,7 @@
 package com.shik.app.home
 
-import android.os.StatFs
 import android.os.Environment
+import android.os.StatFs
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -10,23 +10,29 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.Wifi
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -44,6 +50,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -51,7 +58,6 @@ import androidx.compose.ui.unit.dp
 import com.shik.app.R
 import com.shik.app.data.ShikUserProfile
 import com.shik.app.data.UserPreferencesRepository
-import com.shik.app.profile.EditProfileDialog
 import com.shik.app.profile.ProfileAvatar
 import com.shik.app.ui.locale.shikString
 import com.shik.app.ui.theme.ShikColors
@@ -64,13 +70,14 @@ import kotlinx.coroutines.launch
 fun ShikHomeScreen(
     profile: ShikUserProfile,
     repository: UserPreferencesRepository,
+    onEditProfileClick: () -> Unit,
     onSendClick: () -> Unit,
     onReceiveClick: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
-    var showProfileEditor by remember { mutableStateOf(false) }
     var isLaunching by remember { mutableStateOf(false) }
     var isScanning by remember { mutableStateOf(false) }
+    var showHelpDialog by remember { mutableStateOf(false) }
 
     Box(modifier = Modifier.fillMaxSize().background(ShikColors.IceBackground)) {
         HomeBackdrop()
@@ -78,13 +85,15 @@ fun ShikHomeScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 18.dp, vertical = 16.dp),
+                .padding(horizontal = 18.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
             HomeHeader(
                 profile = profile,
-                onSettingsClick = { showProfileEditor = true },
+                onHelpClick = { showHelpDialog = true },
+                onSettingsClick = onEditProfileClick,
                 onLanguageSelected = { language -> scope.launch { repository.updateLanguage(language) } }
             )
 
@@ -100,7 +109,7 @@ fun ShikHomeScreen(
                     textAlign = TextAlign.Center
                 )
                 Text(
-                    text = shikString("ارسال و دریافت فایل، ساده و سریع", "Share files simply and quickly"),
+                    text = shikString("ارسال و دریافت فایل، ساده، رمزنگاری‌شده و سریع", "Share files simply, securely, and fast"),
                     style = MaterialTheme.typography.bodyMedium,
                     color = ShikColors.TextSecondary,
                     textAlign = TextAlign.Center
@@ -119,7 +128,7 @@ fun ShikHomeScreen(
                             title = shikString("ارسال", "Send"),
                             subtitle = shikString("فایل‌ها را انتخاب و ارسال کن", "Choose files and send them"),
                             isPrimary = true,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.weight(1f).testTag("home_send_tile"),
                             icon = { AnimatedRocketIcon(isLaunching, Modifier.size(112.dp)) },
                             onClick = {
                                 isLaunching = true
@@ -131,7 +140,7 @@ fun ShikHomeScreen(
                             title = shikString("دریافت", "Receive"),
                             subtitle = shikString("برای دریافت فایل آماده شو", "Get ready to receive files"),
                             isPrimary = false,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.weight(1f).testTag("home_receive_tile"),
                             icon = { AnimatedReceivePortalIcon(isScanning, Modifier.size(112.dp)) },
                             onClick = {
                                 isScanning = true
@@ -150,7 +159,7 @@ fun ShikHomeScreen(
                             title = shikString("ارسال", "Send"),
                             subtitle = shikString("فایل‌ها را انتخاب و ارسال کن", "Choose files and send them"),
                             isPrimary = true,
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().testTag("home_send_tile"),
                             icon = { AnimatedRocketIcon(isLaunching, Modifier.size(100.dp)) },
                             onClick = {
                                 isLaunching = true
@@ -162,7 +171,7 @@ fun ShikHomeScreen(
                             title = shikString("دریافت", "Receive"),
                             subtitle = shikString("برای دریافت فایل آماده شو", "Get ready to receive files"),
                             isPrimary = false,
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().testTag("home_receive_tile"),
                             icon = { AnimatedReceivePortalIcon(isScanning, Modifier.size(100.dp)) },
                             onClick = {
                                 isScanning = true
@@ -179,29 +188,60 @@ fun ShikHomeScreen(
         }
     }
 
-    if (showProfileEditor) {
-        EditProfileDialog(
-            initialProfile = profile,
-            repository = repository,
-            onDismiss = { showProfileEditor = false },
-            onSaved = { showProfileEditor = false }
+    if (showHelpDialog) {
+        AlertDialog(
+            onDismissRequest = { showHelpDialog = false },
+            title = { Text(shikString("راهنمای سریع شیک", "Shik quick guide"), fontWeight = FontWeight.Bold, color = ShikColors.DeepBlue) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    HelpStepRow(
+                        number = "۱",
+                        title = shikString("آماده‌سازی گیرنده", "1. Prepare receiver"),
+                        detail = shikString("روی گوشی مقصد «دریافت» را بزن تا شبکه محلی و کد QR ساخته شود.", "Tap Receive on the destination phone to start the local hotspot and generate the QR code.")
+                    )
+                    HelpStepRow(
+                        number = "۲",
+                        title = shikString("انتخاب و اسکن فرستنده", "2. Select & scan"),
+                        detail = shikString("روی گوشی فرستنده «ارسال» را بزن، فایل‌ها را انتخاب کن، QR را اسکن کن و رمز اتصال گیرنده را وارد کن.", "Tap Send on the sender phone, choose files, scan the QR code, and enter the receiver's connection password.")
+                    )
+                    HelpStepRow(
+                        number = "۳",
+                        title = shikString("مدیریت زنده انتقال", "3. Live transfer control"),
+                        detail = shikString("در حین انتقال می‌توانی درصد هر فایل را ببینی، موردی را لغو کنی، فایل تازه اضافه کنی و با لمس پروفایل گوشه صفحه، مشخصات طرف مقابل را ببینی.", "During transfer you can track per-item progress, cancel individual items, add more files to the live queue, and tap the corner peer badge to view their profile.")
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = { showHelpDialog = false }) {
+                    Text(shikString("متوجه شدم", "Got it"))
+                }
+            }
         )
+    }
+}
+
+@Composable
+private fun HelpStepRow(number: String, title: String, detail: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(title, style = MaterialTheme.typography.titleSmall, color = ShikColors.DeepBlue, fontWeight = FontWeight.Bold)
+        Text(detail, style = MaterialTheme.typography.bodySmall, color = ShikColors.TextSecondary)
     }
 }
 
 @Composable
 private fun HomeHeader(
     profile: ShikUserProfile,
+    onHelpClick: () -> Unit,
     onSettingsClick: () -> Unit,
     onLanguageSelected: (String) -> Unit
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth().shikGlass(cornerRadius = 26.dp, elevation = 5.dp).padding(horizontal = 13.dp, vertical = 11.dp),
+        modifier = Modifier.fillMaxWidth().shikGlass(cornerRadius = 26.dp, elevation = 5.dp).padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Surface(
-            modifier = Modifier.size(42.dp),
+            modifier = Modifier.size(40.dp),
             shape = RoundedCornerShape(14.dp),
             color = Color.White.copy(alpha = 0.72f)
         ) {
@@ -220,7 +260,16 @@ private fun HomeHeader(
                 maxLines = 1
             )
         }
-        ProfileAvatar(profile.profilePictureUri, profile.presetAvatarId, size = 42.dp)
+        Box(
+            modifier = Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .clickable(onClick = onSettingsClick)
+                .testTag("home_profile_avatar_button"),
+            contentAlignment = Alignment.Center
+        ) {
+            ProfileAvatar(profile.profilePictureUri, profile.presetAvatarId, size = 40.dp)
+        }
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(0.dp)) {
             TextButton(onClick = { onLanguageSelected("fa") }, contentPadding = PaddingValues(horizontal = 5.dp, vertical = 0.dp)) {
                 Text("فا", color = if (profile.language == "fa") ShikColors.DeepBlue else ShikColors.TextSecondary, fontWeight = if (profile.language == "fa") FontWeight.Bold else FontWeight.Normal)
@@ -230,7 +279,23 @@ private fun HomeHeader(
             }
         }
         Box(
-            modifier = Modifier.size(42.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.72f)).clickable(onClick = onSettingsClick),
+            modifier = Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .background(Color.White.copy(alpha = 0.72f))
+                .clickable(onClick = onHelpClick)
+                .testTag("home_help_button"),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(Icons.Outlined.HelpOutline, contentDescription = shikString("راهنما", "Help"), tint = ShikColors.RoyalBlue)
+        }
+        Box(
+            modifier = Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .background(Color.White.copy(alpha = 0.72f))
+                .clickable(onClick = onSettingsClick)
+                .testTag("home_profile_settings_button"),
             contentAlignment = Alignment.Center
         ) {
             Icon(Icons.Outlined.Settings, contentDescription = shikString("تنظیمات پروفایل", "Profile settings"), tint = ShikColors.DeepBlue)
@@ -324,9 +389,9 @@ private fun StorageAndConnectionCard() {
                 Icon(Icons.Outlined.Wifi, contentDescription = null, tint = ShikColors.RoyalBlue)
             }
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(shikString("وضعیت اتصال", "Connection status"), style = MaterialTheme.typography.titleSmall, color = ShikColors.TextPrimary)
+                Text(shikString("اتصال امن محلی", "Secure local connection"), style = MaterialTheme.typography.titleSmall, color = ShikColors.TextPrimary)
                 Text(
-                    shikString("آماده راه‌اندازی؛ موتور اتصال در فاز ۵ فعال می‌شود.", "Ready to configure; the connection engine arrives in Phase 5."),
+                    shikString("آماده انتقال سریع با Wi‑Fi محلی و رمزنگاری AES‑GCM.", "Ready for high-speed local Wi-Fi transfer with AES-GCM encryption."),
                     style = MaterialTheme.typography.bodySmall,
                     color = ShikColors.TextSecondary
                 )

@@ -7,14 +7,13 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
-import android.net.wifi.WifiManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import com.shik.app.MainActivity
-import com.shik.app.R
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
@@ -26,6 +25,7 @@ class ShikTransferService : Service() {
     private lateinit var engine: SocketTransferEngine
     private var transferWakeLock: PowerManager.WakeLock? = null
     private var transferWifiLock: WifiManager.WifiLock? = null
+    @Volatile private var activeNonce: String? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -57,10 +57,21 @@ class ShikTransferService : Service() {
                 val nonce = intent.getStringExtra(EXTRA_NONCE).orEmpty()
                 val expiry = intent.getLongExtra(EXTRA_EXPIRES_AT, 0L)
                 val peer = intent.getStringExtra(EXTRA_PEER_NAME).orEmpty()
+                val localAvatarId = intent.getStringExtra(EXTRA_LOCAL_AVATAR_ID).orEmpty().ifBlank { "blue" }
+                val localPhotoUri = intent.getStringExtra(EXTRA_LOCAL_PHOTO_URI)?.takeIf { it.isNotBlank() }
+                activeNonce = nonce
                 val serviceStartId = startId
                 worker.execute {
                     try {
-                        engine.serve(host, port, nonce, expiry, peer)
+                        engine.serve(
+                            bindAddress = host,
+                            preferredPort = port,
+                            nonceBase64 = nonce,
+                            expiresAtMillis = expiry,
+                            localName = peer,
+                            localAvatarId = localAvatarId,
+                            localPhotoUri = localPhotoUri
+                        )
                     } catch (error: Throwable) {
                         if (TransferProgressStore.state.value.status !in setOf(TransferStatus.COMPLETED, TransferStatus.CANCELLED, TransferStatus.FAILED)) {
                             if (engine.isCancelled() || error is java.io.InterruptedIOException || Thread.currentThread().isInterrupted) {
@@ -70,7 +81,7 @@ class ShikTransferService : Service() {
                             }
                         }
                     } finally {
-                        ReceiverServiceKeyStore.clear()
+                        ReceiverServiceKeyStore.clearIfMatches(nonce)
                         stopSelf(serviceStartId)
                     }
                 }
@@ -82,11 +93,26 @@ class ShikTransferService : Service() {
                 val key = SenderSessionStore.take(nonce) ?: ByteArray(0)
                 val expiry = intent.getLongExtra(EXTRA_EXPIRES_AT, 0L)
                 val peer = intent.getStringExtra(EXTRA_PEER_NAME).orEmpty()
+                val peerAvatarId = intent.getStringExtra(EXTRA_PEER_AVATAR_ID).orEmpty().ifBlank { "blue" }
                 val senderName = intent.getStringExtra(EXTRA_LOCAL_USER_NAME).orEmpty()
+                val senderAvatarId = intent.getStringExtra(EXTRA_LOCAL_AVATAR_ID).orEmpty().ifBlank { "blue" }
+                val senderPhotoUri = intent.getStringExtra(EXTRA_LOCAL_PHOTO_URI)?.takeIf { it.isNotBlank() }
+                activeNonce = nonce
                 val serviceStartId = startId
                 worker.execute {
                     try {
-                        engine.send(host, port, nonce, key, expiry, peer, senderName)
+                        engine.send(
+                            host = host,
+                            port = port,
+                            nonceBase64 = nonce,
+                            sessionKey = key,
+                            expiresAtMillis = expiry,
+                            peerName = peer,
+                            peerAvatarId = peerAvatarId,
+                            senderName = senderName,
+                            senderAvatarId = senderAvatarId,
+                            senderPhotoUri = senderPhotoUri
+                        )
                     } catch (error: Throwable) {
                         if (TransferProgressStore.state.value.status !in setOf(TransferStatus.CANCELLED, TransferStatus.COMPLETED)) {
                             if (engine.isCancelled() || error is java.io.InterruptedIOException || Thread.currentThread().isInterrupted) {
@@ -195,8 +221,10 @@ class ShikTransferService : Service() {
 
     override fun onDestroy() {
         engine.cancel()
-        ReceiverServiceKeyStore.clear()
-        ReceiverSessionRegistry.clear()
+        activeNonce?.let { nonce ->
+            ReceiverServiceKeyStore.clearIfMatches(nonce)
+            ReceiverSessionRegistry.clearIfMatches(nonce)
+        }
         SenderSessionStore.clear()
         notifier?.shutdownNow()
         releaseTransferWakeLock()
@@ -217,7 +245,10 @@ class ShikTransferService : Service() {
         const val EXTRA_NONCE = "nonce"
         const val EXTRA_EXPIRES_AT = "expires_at"
         const val EXTRA_PEER_NAME = "peer_name"
+        const val EXTRA_PEER_AVATAR_ID = "peer_avatar_id"
         const val EXTRA_LOCAL_USER_NAME = "local_user_name"
+        const val EXTRA_LOCAL_AVATAR_ID = "local_avatar_id"
+        const val EXTRA_LOCAL_PHOTO_URI = "local_photo_uri"
         private const val CHANNEL_ID = "shik_transfer_channel"
         private const val NOTIFICATION_ID = 45873
     }

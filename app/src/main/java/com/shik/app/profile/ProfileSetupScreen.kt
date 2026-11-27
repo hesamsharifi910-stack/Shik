@@ -12,11 +12,18 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.AddAPhoto
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -34,6 +41,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.shik.app.data.ShikUserProfile
 import com.shik.app.data.UserPreferencesRepository
@@ -50,6 +58,7 @@ fun ProfileSetupScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val isPersian = shikString("fa", "en") == "fa"
     var username by remember(initialProfile.username) { mutableStateOf(initialProfile.username) }
     var connectionPassword by remember { mutableStateOf("") }
     var photoUri by remember(initialProfile.profilePictureUri) {
@@ -59,6 +68,7 @@ fun ProfileSetupScreen(
         mutableStateOf(initialProfile.presetAvatarId)
     }
     var language by remember(initialProfile.language) { mutableStateOf(initialProfile.language) }
+    var showPassword by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
     var isSaving by remember { mutableStateOf(false) }
 
@@ -66,18 +76,23 @@ fun ProfileSetupScreen(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
         if (uri != null) {
-            runCatching {
-                context.contentResolver.takePersistableUriPermission(
-                    uri,
-                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
-                )
+            scope.launch {
+                val persisted = ProfilePhotoStorage.persistPickedPhoto(context.applicationContext, uri)
+                if (persisted != null) {
+                    photoUri = persisted
+                } else {
+                    errorText = if (isPersian) "بارگذاری تصویر انتخاب‌شده انجام نشد." else "Could not load the selected photo."
+                }
             }
-            photoUri = uri.toString()
         }
     }
 
     Column(
-        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(22.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .verticalScroll(rememberScrollState())
+            .padding(22.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
@@ -136,8 +151,16 @@ fun ProfileSetupScreen(
             supportingText = {
                 Text(shikString("حداقل ۸ نویسه؛ این رمز در حافظه امن دستگاه رمزگذاری می‌شود.", "At least 8 characters; the secret is encrypted using Android Keystore."))
             },
-            visualTransformation = PasswordVisualTransformation(),
+            visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+            trailingIcon = {
+                IconButton(onClick = { showPassword = !showPassword }, modifier = Modifier.size(48.dp)) {
+                    Icon(
+                        imageVector = if (showPassword) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                        contentDescription = shikString("نمایش یا مخفی‌کردن رمز", "Toggle password visibility")
+                    )
+                }
+            },
             singleLine = true
         )
 
@@ -163,8 +186,8 @@ fun ProfileSetupScreen(
             onClick = {
                 val cleanName = username.trim()
                 when {
-                    cleanName.length < 2 -> errorText = shikString("نام کاربری باید حداقل ۲ نویسه باشد.", "Username must contain at least 2 characters.")
-                    connectionPassword.length < 8 -> errorText = shikString("رمز اتصال باید حداقل ۸ نویسه باشد.", "Connection password must contain at least 8 characters.")
+                    cleanName.length < 2 -> errorText = if (isPersian) "نام کاربری باید حداقل ۲ نویسه باشد." else "Username must contain at least 2 characters."
+                    connectionPassword.length < 8 -> errorText = if (isPersian) "رمز اتصال باید حداقل ۸ نویسه باشد." else "Connection password must contain at least 8 characters."
                     else -> {
                         isSaving = true
                         scope.launch {
@@ -177,7 +200,7 @@ fun ProfileSetupScreen(
                                     language = language
                                 )
                             }.onSuccess { onContinue() }
-                                .onFailure { errorText = shikString("ذخیره پروفایل انجام نشد. دوباره تلاش کن.", "Profile could not be saved. Please try again.") }
+                                .onFailure { errorText = if (isPersian) "ذخیره پروفایل انجام نشد. دوباره تلاش کن." else "Profile could not be saved. Please try again." }
                             isSaving = false
                         }
                     }

@@ -10,6 +10,32 @@ enum class TransferStatus {
 
 enum class TransferRole { SENDER, RECEIVER }
 
+enum class TransferItemStatus {
+    QUEUED, TRANSFERRING, COMPLETED, CANCELLED, FAILED
+}
+
+data class PeerProfileInfo(
+    val name: String,
+    val presetAvatarId: String = "blue",
+    val photoBytes: ByteArray? = null
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is PeerProfileInfo) return false
+        return name == other.name &&
+            presetAvatarId == other.presetAvatarId &&
+            ((photoBytes == null && other.photoBytes == null) ||
+                (photoBytes != null && other.photoBytes != null && photoBytes.contentEquals(other.photoBytes)))
+    }
+
+    override fun hashCode(): Int {
+        var result = name.hashCode()
+        result = 31 * result + presetAvatarId.hashCode()
+        result = 31 * result + (photoBytes?.contentHashCode() ?: 0)
+        return result
+    }
+}
+
 data class ReceivedFile(
     val displayName: String,
     val mimeType: String,
@@ -19,20 +45,39 @@ data class ReceivedFile(
     val contactImportMessage: String? = null
 )
 
+data class TransferItemProgress(
+    val id: String,
+    val name: String,
+    val wireType: String,
+    val totalBytes: Long,
+    val transferredBytes: Long = 0L,
+    val status: TransferItemStatus = TransferItemStatus.QUEUED,
+    val receivedFile: ReceivedFile? = null
+) {
+    val percent: Int
+        get() = if (totalBytes <= 0L) {
+            if (status == TransferItemStatus.COMPLETED) 100 else 0
+        } else ((transferredBytes.coerceAtMost(totalBytes) * 100.0) / totalBytes).toInt().coerceIn(0, 100)
+}
+
 data class TransferProgress(
     val role: TransferRole? = null,
     val status: TransferStatus = TransferStatus.IDLE,
     val peerName: String = "",
+    val peerProfile: PeerProfileInfo? = null,
     val currentFileName: String = "",
     val completedFiles: Int = 0,
     val totalFiles: Int = 0,
     val completedFileNames: List<String> = emptyList(),
+    val items: List<TransferItemProgress> = emptyList(),
     val transferredBytes: Long = 0L,
     val totalBytes: Long = 0L,
     val speedBytesPerSecond: Long = 0L,
     val etaSeconds: Long? = null,
     val message: String = "",
     val receivedFiles: List<ReceivedFile> = emptyList(),
+    val listeningPort: Int = 0,
+    val listeningNonce: String = "",
     val updatedAtMillis: Long = System.currentTimeMillis()
 ) {
     val percent: Int
@@ -42,6 +87,7 @@ data class TransferProgress(
 }
 
 data class WireTransferItem(
+    val id: String,
     val name: String,
     val mimeType: String,
     val wireType: String,

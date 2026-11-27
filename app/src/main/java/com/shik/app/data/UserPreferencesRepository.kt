@@ -59,7 +59,11 @@ class UserPreferencesRepository(context: Context) {
         }
         dataStore.edit { preferences ->
             preferences[Keys.USERNAME] = username.trim()
-            preferences[Keys.PROFILE_PICTURE_URI] = profilePictureUri.orEmpty()
+            if (profilePictureUri.isNullOrBlank()) {
+                preferences.remove(Keys.PROFILE_PICTURE_URI)
+            } else {
+                preferences[Keys.PROFILE_PICTURE_URI] = profilePictureUri
+            }
             preferences[Keys.PRESET_AVATAR_ID] = presetAvatarId
             preferences[Keys.LANGUAGE] = if (language == "en") "en" else "fa"
             if (!connectionPassword.isNullOrBlank()) {
