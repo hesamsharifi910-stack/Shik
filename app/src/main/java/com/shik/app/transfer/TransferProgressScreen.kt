@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -166,7 +167,7 @@ fun TransferProgressScreen(
             // Corner Peer Profile Badge (clickable to view name & photo + Close button)
             Surface(
                 modifier = Modifier
-                    .height(48.dp)
+                    .heightIn(min = 48.dp)
                     .widthIn(max = 185.dp)
                     .clip(RoundedCornerShape(50))
                     .clickable { showPeerProfileDialog = true }
@@ -296,7 +297,7 @@ fun TransferProgressScreen(
             if (!isReceiver && onSelectFiles != null && active) {
                 Surface(
                     modifier = Modifier
-                        .height(40.dp)
+                        .heightIn(min = 40.dp)
                         .clip(RoundedCornerShape(50))
                         .clickable { onSelectFiles(canAppendLive) }
                         .testTag("inline_add_files_pill"),
@@ -304,7 +305,7 @@ fun TransferProgressScreen(
                     color = Color(0xFFE5F0FF)
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
@@ -380,7 +381,7 @@ fun TransferProgressScreen(
             if (!isReceiver && onSelectFiles != null) {
                 Button(
                     onClick = { onSelectFiles(canAppendLive) },
-                    modifier = Modifier.weight(1.2f).height(48.dp).testTag("add_more_files_button"),
+                    modifier = Modifier.weight(1.2f).heightIn(min = 48.dp).testTag("add_more_files_button"),
                     shape = RoundedCornerShape(15.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = ShikColors.RoyalBlue)
                 ) {
@@ -388,25 +389,26 @@ fun TransferProgressScreen(
                     Spacer(Modifier.size(4.dp))
                     Text(
                         if (active) shikString("افزودن فایل", "Add files")
-                        else shikString("انتخاب فایل", "Select files")
+                        else shikString("انتخاب فایل", "Select files"),
+                        textAlign = TextAlign.Center
                     )
                 }
             }
             if (active) {
                 OutlinedButton(
                     onClick = onCancel,
-                    modifier = Modifier.weight(1f).height(48.dp).testTag("cancel_all_transfer_button"),
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("cancel_all_transfer_button"),
                     shape = RoundedCornerShape(15.dp)
                 ) {
-                    Text(shikString("لغو انتقال", "Cancel"))
+                    Text(shikString("لغو انتقال", "Cancel"), textAlign = TextAlign.Center)
                 }
             }
             OutlinedButton(
                 onClick = onBack,
-                modifier = Modifier.weight(1f).height(48.dp).testTag("transfer_back_button"),
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("transfer_back_button"),
                 shape = RoundedCornerShape(15.dp)
             ) {
-                Text(if (isPersian) "بازگشت" else "Back")
+                Text(if (isPersian) "بازگشت" else "Back", textAlign = TextAlign.Center)
             }
         }
     }

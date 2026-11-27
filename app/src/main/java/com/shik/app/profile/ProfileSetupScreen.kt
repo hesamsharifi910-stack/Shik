@@ -6,11 +6,14 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.safeDrawing
@@ -50,6 +53,7 @@ import com.shik.app.ui.theme.ShikColors
 import com.shik.app.ui.theme.shikGlass
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ProfileSetupScreen(
     initialProfile: ShikUserProfile,
@@ -111,11 +115,15 @@ fun ProfileSetupScreen(
         )
 
         Surface(
-            modifier = Modifier.shikGlass(cornerRadius = 26.dp, elevation = 4.dp).padding(18.dp),
+            modifier = Modifier.fillMaxWidth().shikGlass(cornerRadius = 26.dp, elevation = 4.dp).padding(18.dp),
             color = ShikColors.GlassWhite,
             shape = MaterialTheme.shapes.large
         ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
                 ProfileAvatar(photoUri, avatarId, size = 92.dp)
                 TextButton(
                     onClick = {
@@ -164,16 +172,20 @@ fun ProfileSetupScreen(
             singleLine = true
         )
 
-        Row(
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically)
         ) {
-            Text(shikString("زبان برنامه", "App language"), color = ShikColors.TextSecondary)
-            TextButton(onClick = { language = "fa" }) {
+            Text(
+                text = shikString("زبان برنامه", "App language"),
+                color = ShikColors.TextSecondary,
+                modifier = Modifier.align(Alignment.CenterVertically)
+            )
+            TextButton(onClick = { language = "fa" }, modifier = Modifier.heightIn(min = 48.dp)) {
                 Text("فارسی", color = if (language == "fa") ShikColors.RoyalBlue else ShikColors.TextSecondary)
             }
-            TextButton(onClick = { language = "en" }) {
+            TextButton(onClick = { language = "en" }, modifier = Modifier.heightIn(min = 48.dp)) {
                 Text("English", color = if (language == "en") ShikColors.RoyalBlue else ShikColors.TextSecondary)
             }
         }
@@ -206,7 +218,7 @@ fun ProfileSetupScreen(
                     }
                 }
             },
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
             enabled = !isSaving
         ) {
             Text(if (isSaving) shikString("در حال ذخیره…", "Saving…") else shikString("ادامه", "Continue"))

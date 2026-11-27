@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -27,6 +28,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Storage
@@ -54,6 +56,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.shik.app.R
 import com.shik.app.data.ShikUserProfile
@@ -235,71 +238,153 @@ private fun HomeHeader(
     onSettingsClick: () -> Unit,
     onLanguageSelected: (String) -> Unit
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth().shikGlass(cornerRadius = 26.dp, elevation = 5.dp).padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .shikGlass(cornerRadius = 26.dp, elevation = 5.dp)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Surface(
-            modifier = Modifier.size(40.dp),
-            shape = RoundedCornerShape(14.dp),
-            color = Color.White.copy(alpha = 0.72f)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            androidx.compose.foundation.Image(
-                painter = painterResource(R.drawable.ic_shik_logo),
-                contentDescription = "Shik logo",
-                modifier = Modifier.padding(2.dp)
-            )
-        }
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-            Text("Shik", style = MaterialTheme.typography.titleLarge, color = ShikColors.DeepBlue, fontWeight = FontWeight.Bold)
+            Surface(
+                modifier = Modifier.size(40.dp),
+                shape = RoundedCornerShape(14.dp),
+                color = Color.White.copy(alpha = 0.78f)
+            ) {
+                androidx.compose.foundation.Image(
+                    painter = painterResource(R.drawable.ic_shik_logo),
+                    contentDescription = "Shik logo",
+                    modifier = Modifier.padding(2.dp)
+                )
+            }
             Text(
-                text = profile.username.ifBlank { shikString("کاربر شیک", "Shik user") },
-                style = MaterialTheme.typography.bodySmall,
-                color = ShikColors.TextSecondary,
-                maxLines = 1
+                text = "Shik",
+                style = MaterialTheme.typography.titleLarge,
+                color = ShikColors.DeepBlue,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
             )
+
+            // Compact inline segmented language toggle
+            Surface(
+                shape = RoundedCornerShape(50),
+                color = Color.White.copy(alpha = 0.78f),
+                modifier = Modifier.heightIn(min = 40.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    LanguagePillOption(
+                        label = "فا",
+                        selected = profile.language == "fa",
+                        onClick = { onLanguageSelected("fa") }
+                    )
+                    LanguagePillOption(
+                        label = "EN",
+                        selected = profile.language == "en",
+                        onClick = { onLanguageSelected("en") }
+                    )
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.78f))
+                    .clickable(onClick = onHelpClick)
+                    .testTag("home_help_button"),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Outlined.HelpOutline, contentDescription = shikString("راهنما", "Help"), tint = ShikColors.RoyalBlue)
+            }
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.78f))
+                    .clickable(onClick = onSettingsClick)
+                    .testTag("home_profile_settings_button"),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Outlined.Settings, contentDescription = shikString("تنظیمات پروفایل", "Profile settings"), tint = ShikColors.DeepBlue)
+            }
         }
-        Box(
+
+        // Full-width user identity strip inside top box so username & edit prompt never overflow
+        Surface(
             modifier = Modifier
-                .size(48.dp)
-                .clip(CircleShape)
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clip(RoundedCornerShape(18.dp))
                 .clickable(onClick = onSettingsClick)
                 .testTag("home_profile_avatar_button"),
-            contentAlignment = Alignment.Center
+            shape = RoundedCornerShape(18.dp),
+            color = Color.White.copy(alpha = 0.68f)
         ) {
-            ProfileAvatar(profile.profilePictureUri, profile.presetAvatarId, size = 40.dp)
-        }
-        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(0.dp)) {
-            TextButton(onClick = { onLanguageSelected("fa") }, contentPadding = PaddingValues(horizontal = 5.dp, vertical = 0.dp)) {
-                Text("فا", color = if (profile.language == "fa") ShikColors.DeepBlue else ShikColors.TextSecondary, fontWeight = if (profile.language == "fa") FontWeight.Bold else FontWeight.Normal)
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                ProfileAvatar(profile.profilePictureUri, profile.presetAvatarId, size = 38.dp)
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    Text(
+                        text = profile.username.ifBlank { shikString("کاربر شیک", "Shik user") },
+                        style = MaterialTheme.typography.titleSmall,
+                        color = ShikColors.TextPrimary,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = shikString("برای ویرایش پروفایل و رمز اتصال لمس کن", "Tap to edit profile & connection password"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ShikColors.TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Icon(
+                    imageVector = Icons.Outlined.Edit,
+                    contentDescription = shikString("ویرایش پروفایل", "Edit profile"),
+                    tint = ShikColors.RoyalBlue,
+                    modifier = Modifier.size(18.dp)
+                )
             }
-            TextButton(onClick = { onLanguageSelected("en") }, contentPadding = PaddingValues(horizontal = 5.dp, vertical = 0.dp)) {
-                Text("EN", color = if (profile.language == "en") ShikColors.DeepBlue else ShikColors.TextSecondary, fontWeight = if (profile.language == "en") FontWeight.Bold else FontWeight.Normal)
-            }
         }
-        Box(
-            modifier = Modifier
-                .size(48.dp)
-                .clip(CircleShape)
-                .background(Color.White.copy(alpha = 0.72f))
-                .clickable(onClick = onHelpClick)
-                .testTag("home_help_button"),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(Icons.Outlined.HelpOutline, contentDescription = shikString("راهنما", "Help"), tint = ShikColors.RoyalBlue)
-        }
-        Box(
-            modifier = Modifier
-                .size(48.dp)
-                .clip(CircleShape)
-                .background(Color.White.copy(alpha = 0.72f))
-                .clickable(onClick = onSettingsClick)
-                .testTag("home_profile_settings_button"),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(Icons.Outlined.Settings, contentDescription = shikString("تنظیمات پروفایل", "Profile settings"), tint = ShikColors.DeepBlue)
-        }
+    }
+}
+
+@Composable
+private fun LanguagePillOption(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    Surface(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(50),
+        color = if (selected) ShikColors.RoyalBlue else Color.Transparent
+    ) {
+        Text(
+            text = label,
+            color = if (selected) Color.White else ShikColors.DeepBlue,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+        )
     }
 }
 

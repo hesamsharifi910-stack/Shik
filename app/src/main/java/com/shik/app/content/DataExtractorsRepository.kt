@@ -3,43 +3,62 @@ package com.shik.app.content
 import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.Environment
 import android.provider.ContactsContract
 import android.provider.MediaStore
-import androidx.core.graphics.drawable.toBitmap
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * Reads only the content the user has granted Shik access to.
- * Package discovery is limited to launchable apps via the manifest <queries> declaration.
- * General documents/archives require the optional Android "all files access" special access.
+ * Reads content the user has granted Shik access to.
+ * Discovers all installed apps (user-installed + optional system packages) using
+ * PackageManager without eager icon bitmap decoding so large lists load instantaneously.
  */
 class DataExtractorsRepository(private val context: Context) {
 
-    suspend fun loadLaunchableApps(): List<ShikContentItem> = withContext(Dispatchers.IO) {
+    suspend fun loadInstalledApps(): List<ShikContentItem> = withContext(Dispatchers.IO) {
         val packageManager = context.packageManager
-        val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val resolved = packageManager.queryIntentActivities(
-            launcherIntent,
-            PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong())
-        )
+        val installedByPackage = LinkedHashMap<String, ApplicationInfo>()
 
-        resolved.asSequence()
-            .mapNotNull { it.activityInfo?.applicationInfo }
-            .distinctBy { it.packageName }
+        runCatching {
+            packageManager.getInstalledApplications(PackageManager.ApplicationInfoFlags.of(0L))
+        }.getOrDefault(emptyList()).forEach { appInfo ->
+            installedByPackage[appInfo.packageName] = appInfo
+        }
+
+        // Also merge launcher-resolvable entries (flag 0L instead of MATCH_DEFAULT_ONLY) so nothing is missed.
+        val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        runCatching {
+            packageManager.queryIntentActivities(launcherIntent, PackageManager.ResolveInfoFlags.of(0L))
+        }.getOrDefault(emptyList()).forEach { resolveInfo ->
+            val appInfo = resolveInfo.activityInfo?.applicationInfo ?: return@forEach
+            installedByPackage.putIfAbsent(appInfo.packageName, appInfo)
+        }
+
+        installedByPackage.values.asSequence()
             .filterNot { it.packageName == context.packageName }
             .mapNotNull { appInfo ->
                 runCatching {
-                    val appLabel = packageManager.getApplicationLabel(appInfo).toString()
                     val apkPaths = buildList<String> {
-                        appInfo.publicSourceDir?.let(::add)
-                        appInfo.splitPublicSourceDirs?.forEach(::add)
+                        appInfo.publicSourceDir?.takeIf { it.isNotBlank() }?.let(::add)
+                        appInfo.splitPublicSourceDirs?.forEach { split ->
+                            if (!split.isNullOrBlank()) add(split)
+                        }
                     }.distinct()
+                    if (apkPaths.isEmpty()) return@runCatching null
+
+                    val primaryApk = File(apkPaths.first())
+                    if (!primaryApk.canRead()) return@runCatching null
+
                     val apkBytes = apkPaths.sumOf { path -> runCatching { File(path).length() }.getOrDefault(0L) }
-                    val appIcon = packageManager.getApplicationIcon(appInfo).toBitmap(width = 96, height = 96)
+                    val appLabel = packageManager.getApplicationLabel(appInfo).toString()
+                        .ifBlank { appInfo.packageName }
+                    val isPureSystem = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0 &&
+                        (appInfo.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0
+
                     ShikContentItem(
                         id = "app:${appInfo.packageName}",
                         name = appLabel,
@@ -49,15 +68,16 @@ class DataExtractorsRepository(private val context: Context) {
                         sourcePaths = apkPaths,
                         mimeType = "application/vnd.android.package-archive",
                         subtitle = appInfo.packageName,
-                        appIcon = appIcon
+                        packageName = appInfo.packageName,
+                        isSystemApp = isPureSystem
                     )
                 }.getOrNull()
             }
-            .sortedBy { it.name.lowercase() }
+            .sortedWith(compareBy<ShikContentItem>({ it.isSystemApp }, { it.name.lowercase() }))
             .toList()
     }
 
-    suspend fun loadPhotos(limit: Int = 2500): List<ShikContentItem> = withContext(Dispatchers.IO) {
+    suspend fun loadPhotos(limit: Int = Int.MAX_VALUE): List<ShikContentItem> = withContext(Dispatchers.IO) {
         queryMedia(
             collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
             projection = arrayOf(
@@ -72,7 +92,7 @@ class DataExtractorsRepository(private val context: Context) {
         )
     }
 
-    suspend fun loadVideos(limit: Int = 1500): List<ShikContentItem> = withContext(Dispatchers.IO) {
+    suspend fun loadVideos(limit: Int = Int.MAX_VALUE): List<ShikContentItem> = withContext(Dispatchers.IO) {
         val projection = arrayOf(
             MediaStore.Video.Media._ID,
             MediaStore.Video.Media.DISPLAY_NAME,
@@ -113,7 +133,7 @@ class DataExtractorsRepository(private val context: Context) {
         result
     }
 
-    suspend fun loadFiles(limit: Int = 4000, includeAudio: Boolean): List<ShikContentItem> = withContext(Dispatchers.IO) {
+    suspend fun loadFiles(limit: Int = Int.MAX_VALUE, includeAudio: Boolean): List<ShikContentItem> = withContext(Dispatchers.IO) {
         val combined = LinkedHashMap<String, ShikContentItem>()
 
         // With all-files access, one filesystem scan covers audio and avoids duplicate MediaStore rows.
@@ -133,7 +153,7 @@ class DataExtractorsRepository(private val context: Context) {
         combined.values.sortedByDescending { it.dateAddedSeconds ?: 0L }
     }
 
-    suspend fun loadContacts(limit: Int = 3000): List<ShikContentItem> = withContext(Dispatchers.IO) {
+    suspend fun loadContacts(limit: Int = Int.MAX_VALUE): List<ShikContentItem> = withContext(Dispatchers.IO) {
         val contactsById = LinkedHashMap<Long, String>()
         context.contentResolver.query(
             ContactsContract.Contacts.CONTENT_URI,
@@ -199,19 +219,25 @@ class DataExtractorsRepository(private val context: Context) {
         }
 
         contactsById.map { (id, name) ->
+            val phoneList = phones[id].orEmpty().distinct()
+            val emailList = emails[id].orEmpty().distinct()
             val contact = ShikContactRecord(
                 id = id,
                 displayName = name,
-                phoneNumbers = phones[id].orEmpty().distinct(),
-                emailAddresses = emails[id].orEmpty().distinct()
+                phoneNumbers = phoneList,
+                emailAddresses = emailList
             )
+            // Fast approximate vCard byte size; exact UTF-8 payload size is measured during transfer preparation.
+            val estimatedBytes = 72L + name.length * 2L +
+                phoneList.sumOf { it.length.toLong() + 18L } +
+                emailList.sumOf { it.length.toLong() + 18L }
             ShikContentItem(
                 id = "contact:$id",
                 name = name,
                 type = ShikContentType.CONTACT,
-                sizeBytes = ContactExportSerializer.toVCard(listOf(contact)).toByteArray(Charsets.UTF_8).size.toLong(),
+                sizeBytes = estimatedBytes,
                 mimeType = "text/vcard",
-                subtitle = contact.phoneNumbers.firstOrNull().orEmpty(),
+                subtitle = phoneList.firstOrNull().orEmpty(),
                 contact = contact
             )
         }
@@ -305,7 +331,7 @@ class DataExtractorsRepository(private val context: Context) {
         val items = ArrayList<ShikContentItem>()
         var visitedDirectories = 0
 
-        while (stack.isNotEmpty() && items.size < limit && visitedDirectories < 12000) {
+        while (stack.isNotEmpty() && items.size < limit && visitedDirectories < 24000) {
             val directory = stack.removeLast()
             val canonicalPath = runCatching { directory.canonicalPath }.getOrDefault(directory.absolutePath)
             if (!visitedPaths.add(canonicalPath)) continue

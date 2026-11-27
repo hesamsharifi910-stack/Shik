@@ -12,12 +12,16 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -68,6 +72,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.shik.app.data.ShikUserProfile
 import com.shik.app.data.UserPreferencesRepository
@@ -76,6 +82,7 @@ import com.shik.app.ui.theme.ShikColors
 import com.shik.app.ui.theme.shikGlass
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun EditProfileScreen(
     initialProfile: ShikUserProfile,
@@ -163,6 +170,8 @@ fun EditProfileScreen(
                     style = MaterialTheme.typography.titleLarge,
                     color = ShikColors.DeepBlue,
                     fontWeight = FontWeight.Bold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -229,27 +238,30 @@ fun EditProfileScreen(
                         }
                     }
 
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         OutlinedButton(
                             onClick = {
                                 photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                             },
                             enabled = !processingPhoto,
-                            modifier = Modifier.testTag("choose_gallery_photo_button"),
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("choose_gallery_photo_button"),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                             shape = RoundedCornerShape(14.dp)
                         ) {
                             Icon(Icons.Outlined.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.size(6.dp))
-                            Text(shikString("انتخاب از عکس‌های شخصی", "Choose personal photo"))
+                            Text(shikString("انتخاب از عکس‌های شخصی", "Choose personal photo"), textAlign = TextAlign.Center)
                         }
                         if (!photoUri.isNullOrBlank()) {
                             TextButton(
                                 onClick = { photoUri = null },
                                 enabled = !processingPhoto,
-                                modifier = Modifier.testTag("remove_profile_photo_button")
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("remove_profile_photo_button"),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
                             ) {
                                 Icon(Icons.Outlined.DeleteOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.size(4.dp))
@@ -453,10 +465,11 @@ fun EditProfileScreen(
                     OutlinedButton(
                         onClick = onBack,
                         enabled = !saving && !processingPhoto,
-                        modifier = Modifier.weight(1f).height(50.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
                         shape = RoundedCornerShape(16.dp)
                     ) {
-                        Text(shikString("انصراف", "Cancel"))
+                        Text(shikString("انصراف", "Cancel"), textAlign = TextAlign.Center)
                     }
                     Button(
                         onClick = {
@@ -496,13 +509,15 @@ fun EditProfileScreen(
                             }
                         },
                         enabled = !saving && !processingPhoto,
-                        modifier = Modifier.weight(1.4f).height(50.dp).testTag("save_profile_button"),
+                        modifier = Modifier.weight(1.4f).heightIn(min = 48.dp).testTag("save_profile_button"),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
                         shape = RoundedCornerShape(16.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = ShikColors.RoyalBlue)
                     ) {
                         Text(
-                            if (saving) shikString("در حال ذخیره…", "Saving…")
-                            else shikString("ذخیره تغییرات", "Save changes")
+                            text = if (saving) shikString("در حال ذخیره…", "Saving…")
+                            else shikString("ذخیره تغییرات", "Save changes"),
+                            textAlign = TextAlign.Center
                         )
                     }
                 }
@@ -520,7 +535,7 @@ private fun LanguageChoiceChip(
 ) {
     Surface(
         modifier = modifier
-            .height(48.dp)
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
             .border(
@@ -531,12 +546,16 @@ private fun LanguageChoiceChip(
         shape = RoundedCornerShape(14.dp),
         color = if (selected) Color(0xFFE7F0FF) else Color.White.copy(alpha = 0.85f)
     ) {
-        Box(contentAlignment = Alignment.Center) {
+        Box(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+            contentAlignment = Alignment.Center
+        ) {
             Text(
                 text = label,
                 color = if (selected) ShikColors.DeepBlue else ShikColors.TextSecondary,
                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                style = MaterialTheme.typography.bodyMedium
+                style = MaterialTheme.typography.bodyMedium,
+                textAlign = TextAlign.Center
             )
         }
     }

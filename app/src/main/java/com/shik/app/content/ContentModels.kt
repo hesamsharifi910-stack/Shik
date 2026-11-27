@@ -1,7 +1,9 @@
 package com.shik.app.content
 
-import android.graphics.Bitmap
 import android.net.Uri
+
+/** Lightweight Coil cache key for lazy, cached app icon loading. */
+data class AppIconRef(val packageName: String)
 
 /** The five content classes exposed by the Shik picker. */
 enum class ShikContentType {
@@ -33,7 +35,8 @@ data class ShikContentItem(
     val durationMillis: Long? = null,
     val subtitle: String = "",
     val fileGroup: ShikFileGroup? = null,
-    val appIcon: Bitmap? = null,
+    val packageName: String? = null,
+    val isSystemApp: Boolean = false,
     val contact: ShikContactRecord? = null
 )
 
