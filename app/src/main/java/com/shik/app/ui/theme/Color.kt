@@ -12,4 +12,8 @@ object ShikColors {
     val GlassBorder = Color(0xCCFFFFFF)
     val TextPrimary = Color(0xFF10204A)
     val TextSecondary = Color(0xFF66759B)
+    val DangerRed = Color(0xFFDC2626)
+    val DangerRedLight = Color(0xFFF87171)
+    val DangerTint = Color(0xFFFEE2E2)
+    val DangerTrack = Color(0xFFFAD8D8)
 }

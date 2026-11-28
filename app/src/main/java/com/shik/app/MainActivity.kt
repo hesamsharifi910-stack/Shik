@@ -9,8 +9,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.KeyboardOptions
@@ -25,17 +28,21 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.shik.app.connection.CameraQrScannerScreen
 import com.shik.app.connection.CryptoUtils
 import com.shik.app.connection.QrReplayGuard
@@ -43,6 +50,8 @@ import com.shik.app.connection.ReceiverWaitScreen
 import com.shik.app.connection.ShikConnectionPayload
 import com.shik.app.connection.ShikNetworkManager
 import com.shik.app.content.ContentPickerScreen
+import com.shik.app.content.PICKER_TAB_APPS
+import com.shik.app.content.PICKER_TAB_FILES
 import com.shik.app.content.PendingSelectionStore
 import com.shik.app.data.UserPreferencesRepository
 import com.shik.app.home.ShikHomeScreen
@@ -55,13 +64,16 @@ import com.shik.app.transfer.TransferRole
 import com.shik.app.transfer.TransferServiceController
 import com.shik.app.transfer.TransferSessionCrypto
 import com.shik.app.transfer.TransferStatus
+import com.shik.app.ui.theme.ShikColors
 import com.shik.app.ui.theme.ShikTheme
+import com.shik.app.ui.theme.shikPageTransition
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     private val preferencesRepository by lazy { UserPreferencesRepository(applicationContext) }
+    private val networkManager by lazy { ShikNetworkManager(applicationContext) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -70,6 +82,7 @@ class MainActivity : ComponentActivity() {
             ShikTheme {
                 var showEditProfile by remember { mutableStateOf(false) }
                 var showContentPicker by remember { mutableStateOf(false) }
+                var pickerInitialTab by remember { mutableIntStateOf(PICKER_TAB_APPS) }
                 var isAppendingToActiveTransfer by remember { mutableStateOf(false) }
                 var showReceiver by remember { mutableStateOf(false) }
                 var showScanner by remember { mutableStateOf(false) }
@@ -78,21 +91,18 @@ class MainActivity : ComponentActivity() {
                 var showConnectPassword by remember { mutableStateOf(false) }
                 var scanError by remember { mutableStateOf<String?>(null) }
                 var connecting by remember { mutableStateOf(false) }
-                var connectedPeerName by remember {
+
+                val transferState by TransferProgressStore.state.collectAsStateWithLifecycle()
+                var showConnectionScreen by remember {
                     mutableStateOf(
-                        TransferProgressStore.state.value.takeIf {
-                            it.role == TransferRole.SENDER && it.status in setOf(
+                        TransferProgressStore.state.value.isSessionActive ||
+                            TransferProgressStore.state.value.status in setOf(
                                 TransferStatus.PREPARING,
-                                TransferStatus.CONNECTING,
-                                TransferStatus.AUTHENTICATING,
-                                TransferStatus.TRANSFERRING,
-                                TransferStatus.PROCESSING,
-                                TransferStatus.COMPLETED,
-                                TransferStatus.FAILED
+                                TransferStatus.CONNECTING
                             )
-                        }?.peerName
                     )
                 }
+
                 var pendingPayload by remember { mutableStateOf<ShikConnectionPayload?>(null) }
                 var decryptedPayload by remember { mutableStateOf<ShikConnectionPayload?>(null) }
                 var senderSessionKey by remember { mutableStateOf<ByteArray?>(null) }
@@ -102,13 +112,33 @@ class MainActivity : ComponentActivity() {
                 var currentSenderPhotoUri by remember { mutableStateOf<String?>(null) }
 
                 val scope = rememberCoroutineScope()
-                val networkManager = remember { ShikNetworkManager(applicationContext) }
-                DisposableEffect(networkManager) {
+
+                // Transition Receiver automatically onto the shared Connection screen as soon as authenticated!
+                LaunchedEffect(transferState.status) {
+                    if (transferState.isSessionActive) {
+                        showReceiver = false
+                        showConnectionScreen = true
+                    }
+                }
+
+                DisposableEffect(Unit) {
                     onDispose {
                         senderSessionKey?.fill(0)
                         senderSessionKey = null
-                        networkManager.release()
                     }
+                }
+
+                fun disconnectAndCloseSession() {
+                    TransferServiceController.stop(this@MainActivity)
+                    networkManager.release()
+                    TransferProgressStore.reset()
+                    PendingSelectionStore.clear()
+                    showConnectionScreen = false
+                    showReceiver = false
+                    showContentPicker = false
+                    isAppendingToActiveTransfer = false
+                    senderSessionKey?.fill(0)
+                    senderSessionKey = null
                 }
 
                 fun startConnection(payload: ShikConnectionPayload) {
@@ -143,7 +173,7 @@ class MainActivity : ComponentActivity() {
                             result.onSuccess {
                                 if (!CryptoUtils.isFresh(payload)) {
                                     networkManager.disconnectSender()
-                                    connectedPeerName = null
+                                    showConnectionScreen = false
                                     decryptedPayload = null
                                     senderSessionKey?.fill(0)
                                     senderSessionKey = null
@@ -163,7 +193,7 @@ class MainActivity : ComponentActivity() {
                                         role = TransferRole.SENDER,
                                         peerName = payload.receiverUsername,
                                         status = TransferStatus.PREPARING,
-                                        message = if (currentLanguage == "fa") "در حال آماده‌سازی فایل‌های انتخاب‌شده…" else "Preparing selected files…"
+                                        message = if (currentLanguage == "fa") "در حال اتصال و آماده‌سازی…" else "Preparing connection…"
                                     )
                                     TransferServiceController.startSender(
                                         context = this@MainActivity,
@@ -179,7 +209,7 @@ class MainActivity : ComponentActivity() {
                                         senderPhotoUri = currentSenderPhotoUri
                                     )
                                 }.onSuccess {
-                                    connectedPeerName = payload.receiverUsername
+                                    showConnectionScreen = true
                                     scannedEnvelope = null
                                     connectionPassword = ""
                                     showConnectPassword = false
@@ -191,7 +221,7 @@ class MainActivity : ComponentActivity() {
                                 }.onFailure { serviceError ->
                                     sessionKey.fill(0)
                                     networkManager.disconnectSender()
-                                    connectedPeerName = null
+                                    showConnectionScreen = false
                                     decryptedPayload = null
                                     connectionPassword = ""
                                     scanError = serviceError.localizedMessage ?: "Could not start the transfer service. Enter the connection password again to retry."
@@ -202,17 +232,12 @@ class MainActivity : ComponentActivity() {
                         },
                         onConnectionLost = {
                             val currentStatus = TransferProgressStore.state.value.status
-                            val transferWasActive = currentStatus in setOf(
-                                TransferStatus.PREPARING,
-                                TransferStatus.CONNECTING,
-                                TransferStatus.AUTHENTICATING,
-                                TransferStatus.TRANSFERRING,
-                                TransferStatus.PROCESSING
-                            )
-                            if (transferWasActive) {
+                            if (TransferProgressStore.state.value.isSessionActive ||
+                                currentStatus in setOf(TransferStatus.PREPARING, TransferStatus.CONNECTING)
+                            ) {
                                 TransferServiceController.stop(this@MainActivity)
                                 TransferProgressStore.fail(
-                                    if (currentLanguage == "fa") "اتصال Wi-Fi هنگام انتقال قطع شد." else "Wi-Fi connection was lost during transfer."
+                                    if (currentLanguage == "fa") "اتصال Wi-Fi قطع شد." else "Wi-Fi connection was lost."
                                 )
                                 Toast.makeText(
                                     this,
@@ -243,114 +268,134 @@ class MainActivity : ComponentActivity() {
                     currentSenderAvatarId = profile.presetAvatarId
                     currentSenderPhotoUri = profile.profilePictureUri
 
-                    when {
-                        showEditProfile -> EditProfileScreen(
-                            initialProfile = profile,
-                            repository = preferencesRepository,
-                            onBack = { showEditProfile = false },
-                            onSaved = { showEditProfile = false }
-                        )
+                    val layoutDirection = LocalLayoutDirection.current
+                    val activeRoute = when {
+                        showEditProfile -> MainScreenRoute.EDIT_PROFILE
+                        showContentPicker && isAppendingToActiveTransfer -> MainScreenRoute.APPEND_PICKER
+                        showContentPicker -> MainScreenRoute.PICKER
+                        showReceiver -> MainScreenRoute.RECEIVER
+                        showScanner -> MainScreenRoute.SCANNER
+                        showConnectionScreen -> MainScreenRoute.CONNECTION
+                        else -> MainScreenRoute.HOME
+                    }
 
-                        showContentPicker -> ContentPickerScreen(
-                            isAppendMode = isAppendingToActiveTransfer,
-                            onBack = {
-                                showContentPicker = false
-                                isAppendingToActiveTransfer = false
-                            },
-                            onSendSelected = { selectedItems ->
-                                if (isAppendingToActiveTransfer) {
-                                    scope.launch {
-                                        val appendResult = withContext(Dispatchers.IO) {
-                                            SenderTransferQueue.appendItems(applicationContext, selectedItems)
-                                        }
-                                        appendResult.onSuccess { added ->
-                                            showContentPicker = false
-                                            isAppendingToActiveTransfer = false
-                                            val msg = if (currentLanguage == "fa") {
-                                                "${added.size} مورد به صف انتقال اضافه شد."
-                                            } else {
-                                                "Added ${added.size} item(s) to the active transfer."
-                                            }
-                                            Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
-                                        }.onFailure {
-                                            // If the previous session finished before the user tapped Add, start a new send flow cleanly.
-                                            PendingSelectionStore.replace(selectedItems)
-                                            connectedPeerName = null
-                                            showContentPicker = false
-                                            isAppendingToActiveTransfer = false
-                                            showScanner = true
-                                            scanError = null
-                                        }
-                                    }
-                                } else {
-                                    PendingSelectionStore.replace(selectedItems)
-                                    connectedPeerName = null
+                    AnimatedContent(
+                        targetState = activeRoute,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(ShikColors.IceBackground),
+                        transitionSpec = {
+                            shikPageTransition(
+                                isForward = targetState.depth >= initialState.depth,
+                                layoutDirection = layoutDirection
+                            )
+                        },
+                        contentKey = { it },
+                        label = "shik_main_navigation"
+                    ) { route ->
+                        when (route) {
+                            MainScreenRoute.EDIT_PROFILE -> EditProfileScreen(
+                                initialProfile = profile,
+                                repository = preferencesRepository,
+                                onBack = { showEditProfile = false },
+                                onSaved = { showEditProfile = false }
+                            )
+
+                            MainScreenRoute.PICKER,
+                            MainScreenRoute.APPEND_PICKER -> ContentPickerScreen(
+                                isAppendMode = route == MainScreenRoute.APPEND_PICKER,
+                                initialTab = pickerInitialTab,
+                                onTabChanged = { pickerInitialTab = it },
+                                onBack = {
                                     showContentPicker = false
                                     isAppendingToActiveTransfer = false
-                                    showScanner = true
+                                },
+                                onSendSelected = { selectedItems ->
+                                    if (isAppendingToActiveTransfer && SenderTransferQueue.isActiveSession()) {
+                                        scope.launch {
+                                            val appendResult = withContext(Dispatchers.IO) {
+                                                SenderTransferQueue.appendItems(applicationContext, selectedItems)
+                                            }
+                                            appendResult.onSuccess { added ->
+                                                showContentPicker = false
+                                                isAppendingToActiveTransfer = false
+                                                showConnectionScreen = true
+                                                val msg = if (currentLanguage == "fa") {
+                                                    "${added.size} مورد بلافاصله ارسال می‌شود."
+                                                } else {
+                                                    "Sending ${added.size} item(s) over active connection."
+                                                }
+                                                Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
+                                            }.onFailure { err ->
+                                                Toast.makeText(
+                                                    this@MainActivity,
+                                                    err.localizedMessage ?: "Could not queue files.",
+                                                    Toast.LENGTH_SHORT
+                                                ).show()
+                                            }
+                                        }
+                                    } else {
+                                        PendingSelectionStore.replace(selectedItems)
+                                        showConnectionScreen = false
+                                        showContentPicker = false
+                                        isAppendingToActiveTransfer = false
+                                        showScanner = true
+                                        scanError = null
+                                    }
+                                }
+                            )
+
+                            MainScreenRoute.RECEIVER -> ReceiverWaitScreen(
+                                username = profile.username,
+                                profilePictureUri = profile.profilePictureUri,
+                                presetAvatarId = profile.presetAvatarId,
+                                connectionPassword = profile.connectionPassword,
+                                networkManager = networkManager,
+                                onBack = { showReceiver = false }
+                            )
+
+                            MainScreenRoute.SCANNER -> CameraQrScannerScreen(
+                                onCodeScanned = { raw ->
+                                    scannedEnvelope = raw
+                                    showScanner = false
                                     scanError = null
+                                },
+                                onBack = {
+                                    // Retain all selected items & return directly to ContentPickerScreen!
+                                    showScanner = false
+                                    isAppendingToActiveTransfer = false
+                                    showContentPicker = true
                                 }
-                            }
-                        )
+                            )
 
-                        showReceiver -> ReceiverWaitScreen(
-                            username = profile.username,
-                            profilePictureUri = profile.profilePictureUri,
-                            presetAvatarId = profile.presetAvatarId,
-                            connectionPassword = profile.connectionPassword,
-                            networkManager = networkManager,
-                            onBack = { showReceiver = false }
-                        )
-
-                        showScanner -> CameraQrScannerScreen(
-                            onCodeScanned = { raw ->
-                                scannedEnvelope = raw
-                                showScanner = false
-                                scanError = null
-                            },
-                            onBack = { showScanner = false }
-                        )
-
-                        connectedPeerName != null -> TransferProgressScreen(
-                            onBack = {
-                                TransferServiceController.stop(this@MainActivity)
-                                networkManager.disconnectSender()
-                                if (TransferProgressStore.state.value.status in setOf(
-                                        TransferStatus.PREPARING,
-                                        TransferStatus.CONNECTING,
-                                        TransferStatus.AUTHENTICATING,
-                                        TransferStatus.TRANSFERRING,
-                                        TransferStatus.PROCESSING
-                                    )
-                                ) {
-                                    TransferProgressStore.cancel("Transfer closed by the user.")
+                            MainScreenRoute.CONNECTION -> TransferProgressScreen(
+                                onCancel = { disconnectAndCloseSession() },
+                                onSelectFiles = {
+                                    isAppendingToActiveTransfer = true
+                                    pickerInitialTab = PICKER_TAB_APPS
+                                    showContentPicker = true
                                 }
-                                connectedPeerName = null
-                                senderSessionKey?.fill(0)
-                                senderSessionKey = null
-                            },
-                            onCancel = {
-                                TransferServiceController.stop(this@MainActivity)
-                                networkManager.disconnectSender()
-                                TransferProgressStore.cancel()
-                                connectedPeerName = null
-                            },
-                            onSelectFiles = { isLiveAppend ->
-                                isAppendingToActiveTransfer = isLiveAppend && SenderTransferQueue.isActiveSession()
-                                showContentPicker = true
-                            }
-                        )
+                            )
 
-                        else -> ShikHomeScreen(
-                            profile = profile,
-                            repository = preferencesRepository,
-                            onEditProfileClick = { showEditProfile = true },
-                            onSendClick = {
-                                isAppendingToActiveTransfer = false
-                                showContentPicker = true
-                            },
-                            onReceiveClick = { showReceiver = true }
-                        )
+                            MainScreenRoute.HOME -> ShikHomeScreen(
+                                profile = profile,
+                                repository = preferencesRepository,
+                                onEditProfileClick = { showEditProfile = true },
+                                onSendClick = {
+                                    PendingSelectionStore.clear()
+                                    pickerInitialTab = PICKER_TAB_APPS
+                                    isAppendingToActiveTransfer = false
+                                    showContentPicker = true
+                                },
+                                onReceiveClick = { showReceiver = true },
+                                onStorageClick = {
+                                    PendingSelectionStore.clear()
+                                    pickerInitialTab = PICKER_TAB_FILES
+                                    isAppendingToActiveTransfer = false
+                                    showContentPicker = true
+                                }
+                            )
+                        }
                     }
 
                     if (scannedEnvelope != null) {
@@ -482,4 +527,23 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    override fun onDestroy() {
+        if (isFinishing) {
+            TransferServiceController.stop(this)
+            networkManager.release()
+            TransferProgressStore.reset()
+        }
+        super.onDestroy()
+    }
+}
+
+private enum class MainScreenRoute(val depth: Int) {
+    HOME(0),
+    EDIT_PROFILE(1),
+    RECEIVER(1),
+    PICKER(1),
+    SCANNER(2),
+    CONNECTION(3),
+    APPEND_PICKER(4)
 }

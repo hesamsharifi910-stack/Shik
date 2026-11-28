@@ -2,16 +2,17 @@ package com.shik.app.transfer
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -29,16 +30,18 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Android
-import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.ArrowDownward
+import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.CloudDownload
-import androidx.compose.material.icons.outlined.CloudUpload
+import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.Contacts
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.InsertDriveFile
+import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.PermMedia
 import androidx.compose.material.icons.outlined.Speed
+import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -47,11 +50,14 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -61,10 +67,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -74,17 +82,17 @@ import com.shik.app.ui.theme.ShikColors
 import com.shik.app.ui.theme.shikGlass
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
 fun TransferProgressScreen(
-    onBack: () -> Unit,
     onCancel: () -> Unit,
-    onSelectFiles: ((isLiveAppend: Boolean) -> Unit)? = null,
+    onSelectFiles: () -> Unit,
     onCancelItem: ((String) -> Unit)? = { itemId -> SenderTransferQueue.cancelItem(itemId) }
 ) {
-    BackHandler(onBack = onBack)
+    BackHandler(onBack = onCancel)
 
     val progress by TransferProgressStore.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -93,6 +101,34 @@ fun TransferProgressScreen(
 
     var pendingContactImport by remember { mutableStateOf<ReceivedFile?>(null) }
     var showPeerProfileDialog by remember { mutableStateOf(false) }
+    var promptedApkUris by remember { mutableStateOf<Set<Uri>>(emptySet()) }
+    var activeInstallPromptFile by remember { mutableStateOf<ReceivedFile?>(null) }
+    var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            nowMillis = System.currentTimeMillis()
+            delay(1_000L)
+        }
+    }
+
+    // Prompt automatically once per newly completed incoming .apk file
+    LaunchedEffect(progress.items) {
+        val newlyCompletedApk = progress.items
+            .asSequence()
+            .filter {
+                it.direction == TransferDirection.INCOMING &&
+                    it.status == TransferItemStatus.COMPLETED &&
+                    (it.wireType == "APK" || it.wireType == "APK_BUNDLE")
+            }
+            .mapNotNull { it.receivedFile }
+            .firstOrNull { it.contentUri !in promptedApkUris }
+
+        if (newlyCompletedApk != null && activeInstallPromptFile == null) {
+            promptedApkUris = promptedApkUris + newlyCompletedApk.contentUri
+            activeInstallPromptFile = newlyCompletedApk
+        }
+    }
 
     val writeContactsPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         val target = pendingContactImport
@@ -107,37 +143,29 @@ fun TransferProgressScreen(
         }
     }
 
-    val isReceiver = progress.role == TransferRole.RECEIVER
-    val active = progress.status in setOf(
-        TransferStatus.PREPARING,
-        TransferStatus.WAITING,
-        TransferStatus.CONNECTING,
-        TransferStatus.AUTHENTICATING,
-        TransferStatus.TRANSFERRING,
-        TransferStatus.PROCESSING
-    )
-    val canAppendLive = !isReceiver && progress.status in setOf(
-        TransferStatus.PREPARING,
-        TransferStatus.CONNECTING,
-        TransferStatus.AUTHENTICATING,
-        TransferStatus.TRANSFERRING
-    )
-
     val peerProfile = progress.peerProfile ?: PeerProfileInfo(
         name = progress.peerName.ifBlank { "Shik" },
         presetAvatarId = "blue",
         photoBytes = null
     )
 
+    val sessionElapsedSeconds = if (progress.sessionConnectedAtMillis > 0L) {
+        ((nowMillis - progress.sessionConnectedAtMillis) / 1000L).coerceAtLeast(0L)
+    } else 0L
+
+    val displayTimerSeconds = progress.etaSeconds?.takeIf { progress.status == TransferStatus.TRANSFERRING }
+        ?: sessionElapsedSeconds
+    val isCountdown = progress.status == TransferStatus.TRANSFERRING && progress.etaSeconds != null
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(ShikColors.IceBackground)
             .windowInsetsPadding(WindowInsets.safeDrawing)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Top Header with Transfer Title + Corner Peer Profile Badge
+        // Top Header with Connection Title + Corner Peer Profile Badge
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -145,14 +173,16 @@ fun TransferProgressScreen(
         ) {
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    text = if (isReceiver) shikString("دریافت فایل", "Receiving files") else shikString("ارسال فایل", "Sending files"),
+                    text = shikString("اتصال مستقیم شیک", "Shik connection"),
                     style = MaterialTheme.typography.titleLarge,
                     color = ShikColors.DeepBlue,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Surface(
                     shape = RoundedCornerShape(50),
-                    color = statusColor(progress.status).copy(alpha = 0.13f)
+                    color = statusColor(progress.status).copy(alpha = 0.14f)
                 ) {
                     Text(
                         text = statusLabel(progress.status, isPersian),
@@ -171,10 +201,9 @@ fun TransferProgressScreen(
                     .widthIn(max = 185.dp)
                     .clip(RoundedCornerShape(50))
                     .clickable { showPeerProfileDialog = true }
-                    .border(1.dp, Color.White.copy(alpha = 0.9f), RoundedCornerShape(50))
                     .testTag("peer_profile_badge"),
                 shape = RoundedCornerShape(50),
-                color = Color.White.copy(alpha = 0.88f),
+                color = Color.White.copy(alpha = 0.92f),
                 shadowElevation = 4.dp
             ) {
                 Row(
@@ -199,9 +228,9 @@ fun TransferProgressScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = if (isReceiver) shikString("فرستنده", "Sender") else shikString("گیرنده", "Receiver"),
+                            text = shikString("متصل", "Connected"),
                             style = MaterialTheme.typography.labelSmall,
-                            color = ShikColors.TextSecondary,
+                            color = Color(0xFF168653),
                             maxLines = 1
                         )
                     }
@@ -209,164 +238,222 @@ fun TransferProgressScreen(
             }
         }
 
-        // Overall Summary Card
+        // Enlarged Top Hero Connection & Transfer Panel
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .shikGlass(cornerRadius = 24.dp, elevation = 5.dp)
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .shikGlass(cornerRadius = 28.dp, elevation = 7.dp)
+                .padding(horizontal = 18.dp, vertical = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Surface(shape = CircleShape, color = Color(0xFFE8F3FF), modifier = Modifier.size(46.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Surface(shape = CircleShape, color = Color(0xFFE7F2FF), modifier = Modifier.size(54.dp)) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
-                            imageVector = if (isReceiver) Icons.Outlined.CloudDownload else Icons.Outlined.CloudUpload,
+                            imageVector = Icons.Outlined.CloudDone,
                             contentDescription = null,
                             tint = ShikColors.RoyalBlue,
-                            modifier = Modifier.size(25.dp)
+                            modifier = Modifier.size(28.dp)
                         )
                     }
                 }
-                Column(modifier = Modifier.weight(1f)) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
                         text = progress.message.ifBlank { statusLabel(progress.status, isPersian) },
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
                         color = ShikColors.TextPrimary,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = shikString(
-                            "${progress.completedFiles} از ${progress.totalFiles} مورد تکمیل‌شده",
-                            "${progress.completedFiles} of ${progress.totalFiles} items completed"
-                        ),
+                        text = if (progress.totalFiles > 0) {
+                            shikString(
+                                "${progress.completedFiles} از ${progress.totalFiles} مورد تکمیل‌شده • ${formatBytes(progress.transferredBytes)} / ${formatBytes(progress.totalBytes)}",
+                                "${progress.completedFiles} of ${progress.totalFiles} completed • ${formatBytes(progress.transferredBytes)} / ${formatBytes(progress.totalBytes)}"
+                            )
+                        } else {
+                            shikString(
+                                "نشست دوطرفه برقرار است؛ هر دو گوشی می‌توانند فایل انتخاب و ارسال کنند.",
+                                "Two-way session active. Either device can select and send files."
+                            )
+                        },
                         style = MaterialTheme.typography.bodySmall,
-                        color = ShikColors.TextSecondary
+                        color = ShikColors.TextSecondary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
-                if (active && progress.status != TransferStatus.WAITING && progress.status != TransferStatus.TRANSFERRING) {
+                if (progress.status in setOf(TransferStatus.PREPARING, TransferStatus.CONNECTING, TransferStatus.AUTHENTICATING)) {
                     CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.5.dp, color = ShikColors.RoyalBlue)
+                }
+            }
+
+            if (progress.speedBytesPerSecond > 0L) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color(0xFFF2F7FF),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Outlined.Speed, contentDescription = null, tint = ShikColors.RoyalBlue, modifier = Modifier.size(18.dp))
+                        Text(
+                            text = "${formatBytes(progress.speedBytesPerSecond)}/s",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = ShikColors.DeepBlue,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        if (progress.currentFileName.isNotBlank()) {
+                            Text(
+                                text = "• ${progress.currentFileName}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = ShikColors.TextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
                 }
             }
 
             LinearProgressIndicator(
                 progress = { progress.percent / 100f },
-                modifier = Modifier.fillMaxWidth().height(9.dp).clip(RoundedCornerShape(50)),
+                modifier = Modifier.fillMaxWidth().height(10.dp).clip(RoundedCornerShape(50)),
                 color = ShikColors.RoyalBlue,
-                trackColor = Color(0xFFE3ECFA)
+                trackColor = Color(0xFFE0EBFA)
             )
 
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("${progress.percent}%", color = ShikColors.DeepBlue, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                Text(
-                    "${formatBytes(progress.transferredBytes)} / ${formatBytes(progress.totalBytes)}",
-                    color = ShikColors.TextSecondary,
-                    style = MaterialTheme.typography.labelMedium
-                )
-            }
-
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                MetricCard(
-                    title = shikString("سرعت", "Speed"),
-                    value = "${formatBytes(progress.speedBytesPerSecond)}/s",
-                    icon = { Icon(Icons.Outlined.Speed, contentDescription = null, tint = ShikColors.RoyalBlue, modifier = Modifier.size(18.dp)) },
-                    modifier = Modifier.weight(1f)
-                )
-                MetricCard(
-                    title = shikString("زمان باقی‌مانده", "ETA"),
-                    value = progress.etaSeconds?.let { formatEta(it) } ?: "—",
-                    icon = { Icon(Icons.Outlined.InsertDriveFile, contentDescription = null, tint = ShikColors.RoyalBlue, modifier = Modifier.size(18.dp)) },
-                    modifier = Modifier.weight(1f)
-                )
-            }
-        }
-
-        // Per-Item Transfer List (with real individual % and cancel / install / import actions)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text(
-                text = shikString("فهرست فایل‌ها (${progress.items.size})", "Transfer items (${progress.items.size})"),
-                style = MaterialTheme.typography.titleMedium,
-                color = ShikColors.DeepBlue,
-                fontWeight = FontWeight.Bold
-            )
-            if (!isReceiver && onSelectFiles != null && active) {
-                Surface(
-                    modifier = Modifier
-                        .heightIn(min = 40.dp)
-                        .clip(RoundedCornerShape(50))
-                        .clickable { onSelectFiles(canAppendLive) }
-                        .testTag("inline_add_files_pill"),
-                    shape = RoundedCornerShape(50),
-                    color = Color(0xFFE5F0FF)
+            // Bottom-Left: Progress (0–100%) | Bottom-Right: Countdown / Session Timer
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Bottom
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(Icons.Outlined.Add, contentDescription = null, tint = ShikColors.RoyalBlue, modifier = Modifier.size(18.dp))
+                    Column(horizontalAlignment = Alignment.Start) {
                         Text(
-                            text = shikString("افزودن فایل", "Add files"),
+                            text = "${progress.percent}%",
+                            style = MaterialTheme.typography.headlineMedium,
                             color = ShikColors.DeepBlue,
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.testTag("overall_progress_percent")
+                        )
+                        Text(
+                            text = shikString("پیشرفت کل", "Overall progress"),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ShikColors.TextSecondary
+                        )
+                    }
+
+                    Column(horizontalAlignment = Alignment.End) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Timer,
+                                contentDescription = null,
+                                tint = ShikColors.RoyalBlue,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = formatEta(displayTimerSeconds),
+                                style = MaterialTheme.typography.titleLarge,
+                                color = ShikColors.DeepBlue,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.testTag("connection_countdown_timer")
+                            )
+                        }
+                        Text(
+                            text = if (isCountdown) shikString("زمان باقی‌مانده", "Time left")
+                            else shikString("مدت اتصال", "Connected"),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ShikColors.TextSecondary
                         )
                     }
                 }
             }
         }
 
-        LazyColumn(
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(9.dp)
-        ) {
-            items(progress.items, key = { it.id }) { item ->
-                TransferItemRowCard(
-                    item = item,
-                    isReceiver = isReceiver,
-                    isPersian = isPersian,
-                    canCancel = !isReceiver && onCancelItem != null &&
-                        (item.status == TransferItemStatus.QUEUED || item.status == TransferItemStatus.TRANSFERRING),
-                    onCancelItem = { onCancelItem?.invoke(item.id) },
-                    onInstallApk = { received ->
-                        scope.launch {
-                            val result = withContext(Dispatchers.IO) {
-                                ReceivedDataProcessor.installApkOrBundle(context.applicationContext, received)
-                            }
-                            result.onFailure { error ->
-                                Toast.makeText(context, error.localizedMessage ?: "Could not start installer.", Toast.LENGTH_LONG).show()
-                            }
-                        }
-                    },
-                    onRequestContactsPermission = { received ->
-                        pendingContactImport = received
-                        writeContactsPermission.launch(Manifest.permission.WRITE_CONTACTS)
-                    },
-                    hasWriteContactsPermission = ContextCompat.checkSelfPermission(
-                        context,
-                        Manifest.permission.WRITE_CONTACTS
-                    ) == PackageManager.PERMISSION_GRANTED
+        // Transfer Items List (both sent and received in the persistent session)
+        Text(
+            text = shikString("فایل‌های نشست (${progress.items.size})", "Session files (${progress.items.size})"),
+            style = MaterialTheme.typography.titleMedium,
+            color = ShikColors.DeepBlue,
+            fontWeight = FontWeight.Bold
+        )
+
+        if (progress.items.isEmpty()) {
+            Box(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = shikString(
+                        "هنوز فایلی انتخاب نشده است. برای ارسال از دکمه «انتخاب فایل» پایین استفاده کن.",
+                        "No files yet. Tap Select File below from either phone to send."
+                    ),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = ShikColors.TextSecondary,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = 24.dp)
                 )
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                contentPadding = PaddingValues(bottom = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(9.dp)
+            ) {
+                items(progress.items, key = { it.id }) { item ->
+                    TransferItemRowCard(
+                        item = item,
+                        isPersian = isPersian,
+                        canCancel = item.direction == TransferDirection.OUTGOING &&
+                            onCancelItem != null &&
+                            (item.status == TransferItemStatus.QUEUED || item.status == TransferItemStatus.TRANSFERRING),
+                        onCancelItem = { onCancelItem?.invoke(item.id) },
+                        onInstallApk = { received ->
+                            scope.launch {
+                                val result = withContext(Dispatchers.IO) {
+                                    ReceivedDataProcessor.installApkOrBundle(context.applicationContext, received)
+                                }
+                                result.onFailure { error ->
+                                    Toast.makeText(context, error.localizedMessage ?: "Could not start installer.", Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        },
+                        onOpenExternal = { received ->
+                            ReceivedDataProcessor.openExternalFile(context, received).onFailure { error ->
+                                Toast.makeText(
+                                    context,
+                                    error.localizedMessage ?: if (isPersian) "برنامه‌ای برای بازکردن این فایل پیدا نشد." else "No app available to open this file.",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        },
+                        onRequestContactsPermission = { received ->
+                            pendingContactImport = received
+                            writeContactsPermission.launch(Manifest.permission.WRITE_CONTACTS)
+                        },
+                        hasWriteContactsPermission = ContextCompat.checkSelfPermission(
+                            context,
+                            Manifest.permission.WRITE_CONTACTS
+                        ) == PackageManager.PERMISSION_GRANTED
+                    )
+                }
             }
         }
 
-        if (progress.status == TransferStatus.COMPLETED) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(Icons.Outlined.CheckCircle, contentDescription = null, tint = Color(0xFF178553))
-                Text(
-                    shikString("انتقال با موفقیت انجام شد.", "Transfer completed successfully."),
-                    color = Color(0xFF178553),
-                    fontWeight = FontWeight.SemiBold,
-                    style = MaterialTheme.typography.bodyMedium
-                )
-            }
-        }
-        if (progress.status == TransferStatus.FAILED) {
+        if (progress.status == TransferStatus.FAILED && progress.message.isNotBlank()) {
             Text(
                 progress.message,
                 color = MaterialTheme.colorScheme.error,
@@ -376,41 +463,87 @@ fun TransferProgressScreen(
             )
         }
 
-        // Bottom Controls
+        // Bottom Controls: ONLY TWO BUTTONS — Select File and Cancel Connection
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (!isReceiver && onSelectFiles != null) {
-                Button(
-                    onClick = { onSelectFiles(canAppendLive) },
-                    modifier = Modifier.weight(1.2f).heightIn(min = 48.dp).testTag("add_more_files_button"),
-                    shape = RoundedCornerShape(15.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = ShikColors.RoyalBlue)
-                ) {
-                    Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.size(4.dp))
-                    Text(
-                        if (active) shikString("افزودن فایل", "Add files")
-                        else shikString("انتخاب فایل", "Select files"),
-                        textAlign = TextAlign.Center
-                    )
-                }
-            }
-            if (active) {
-                OutlinedButton(
-                    onClick = onCancel,
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("cancel_all_transfer_button"),
-                    shape = RoundedCornerShape(15.dp)
-                ) {
-                    Text(shikString("لغو انتقال", "Cancel"), textAlign = TextAlign.Center)
-                }
-            }
-            OutlinedButton(
-                onClick = onBack,
-                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("transfer_back_button"),
-                shape = RoundedCornerShape(15.dp)
+            Button(
+                onClick = onSelectFiles,
+                enabled = progress.isSessionActive,
+                modifier = Modifier.weight(1.1f).heightIn(min = 50.dp).testTag("connection_select_file_button"),
+                shape = RoundedCornerShape(16.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = ShikColors.RoyalBlue)
             ) {
-                Text(if (isPersian) "بازگشت" else "Back", textAlign = TextAlign.Center)
+                Icon(Icons.Outlined.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.size(6.dp))
+                Text(
+                    shikString("انتخاب فایل", "Select File"),
+                    textAlign = TextAlign.Center,
+                    maxLines = 1
+                )
+            }
+            Button(
+                onClick = onCancel,
+                modifier = Modifier.weight(1f).heightIn(min = 50.dp).testTag("cancel_connection_button"),
+                shape = RoundedCornerShape(16.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Color(0xFFFFEAEA),
+                    contentColor = Color(0xFFB3261E)
+                )
+            ) {
+                Text(
+                    shikString("قطع اتصال", "Cancel Connection"),
+                    textAlign = TextAlign.Center,
+                    maxLines = 1
+                )
             }
         }
+    }
+
+    // Automatic APK Install Prompt Dialog when an app finishes receiving
+    activeInstallPromptFile?.let { apkFile ->
+        AlertDialog(
+            onDismissRequest = { activeInstallPromptFile = null },
+            title = {
+                Text(
+                    text = shikString("نصب برنامه دریافت‌شده", "Install received app"),
+                    color = ShikColors.DeepBlue,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    text = shikString(
+                        "فایل «${apkFile.displayName}» به طور کامل دریافت شد. آیا می‌خواهی الان نصب شود؟",
+                        "\"${apkFile.displayName}\" finished receiving. Install it now?"
+                    ),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = ShikColors.TextPrimary
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        activeInstallPromptFile = null
+                        scope.launch {
+                            val res = withContext(Dispatchers.IO) {
+                                ReceivedDataProcessor.installApkOrBundle(context.applicationContext, apkFile)
+                            }
+                            res.onFailure { err ->
+                                Toast.makeText(context, err.localizedMessage ?: "Could not start installer.", Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = ShikColors.RoyalBlue)
+                ) {
+                    Text(shikString("نصب", "Install"))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { activeInstallPromptFile = null }) {
+                    Text(shikString("بعداً", "Later"))
+                }
+            }
+        )
     }
 
     // Peer Profile Popup Dialog
@@ -420,8 +553,7 @@ fun TransferProgressScreen(
             modifier = Modifier.testTag("peer_profile_dialog"),
             title = {
                 Text(
-                    text = if (isReceiver) shikString("پروفایل فرستنده", "Sender profile")
-                    else shikString("پروفایل گیرنده", "Receiver profile"),
+                    text = shikString("پروفایل دستگاه مقابل", "Connected peer"),
                     color = ShikColors.DeepBlue,
                     fontWeight = FontWeight.Bold
                 )
@@ -458,8 +590,7 @@ fun TransferProgressScreen(
                         color = Color(0xFFE7F2FF)
                     ) {
                         Text(
-                            text = if (isReceiver) shikString("در حال ارسال فایل به شما", "Sending files to you")
-                            else shikString("در حال دریافت فایل از شما", "Receiving files from you"),
+                            text = shikString("اتصال مستقیم و رمزنگاری‌شده برقرار است", "Encrypted two-way connection active"),
                             style = MaterialTheme.typography.labelMedium,
                             color = ShikColors.DeepBlue,
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
@@ -484,14 +615,15 @@ fun TransferProgressScreen(
 @Composable
 private fun TransferItemRowCard(
     item: TransferItemProgress,
-    isReceiver: Boolean,
     isPersian: Boolean,
     canCancel: Boolean,
     onCancelItem: () -> Unit,
     onInstallApk: (ReceivedFile) -> Unit,
+    onOpenExternal: (ReceivedFile) -> Unit,
     onRequestContactsPermission: (ReceivedFile) -> Unit,
     hasWriteContactsPermission: Boolean
 ) {
+    val isIncoming = item.direction == TransferDirection.INCOMING
     val itemColor = when (item.status) {
         TransferItemStatus.COMPLETED -> Color(0xFF168653)
         TransferItemStatus.CANCELLED, TransferItemStatus.FAILED -> Color(0xFFB3261E)
@@ -538,21 +670,23 @@ private fun TransferItemRowCard(
                         overflow = TextOverflow.Ellipsis
                     )
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        Icon(
+                            imageVector = if (isIncoming) Icons.Outlined.ArrowDownward else Icons.Outlined.ArrowUpward,
+                            contentDescription = null,
+                            tint = itemColor,
+                            modifier = Modifier.size(13.dp)
+                        )
                         Text(
                             text = "${formatBytes(item.transferredBytes)} / ${formatBytes(item.totalBytes)}",
                             style = MaterialTheme.typography.labelSmall,
                             color = ShikColors.TextSecondary
                         )
+                        Text("•", style = MaterialTheme.typography.labelSmall, color = ShikColors.TextSecondary)
                         Text(
-                            text = "•",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = ShikColors.TextSecondary
-                        )
-                        Text(
-                            text = itemStatusLabel(item.status, isReceiver, isPersian),
+                            text = itemStatusLabel(item.status, isIncoming, isPersian),
                             style = MaterialTheme.typography.labelSmall,
                             color = itemColor,
                             fontWeight = FontWeight.SemiBold
@@ -592,32 +726,48 @@ private fun TransferItemRowCard(
             }
 
             val received = item.receivedFile
-            if (isReceiver && item.status == TransferItemStatus.COMPLETED && received != null) {
+            if (isIncoming && item.status == TransferItemStatus.COMPLETED && received != null) {
                 received.contactImportMessage?.let { msg ->
                     Text(msg, style = MaterialTheme.typography.bodySmall, color = ShikColors.TextSecondary)
                 }
-                if ((received.wireType == "CONTACT_VCF" || received.wireType == "CONTACT_JSON") && !hasWriteContactsPermission) {
-                    Button(
-                        onClick = { onRequestContactsPermission(received) },
-                        modifier = Modifier.height(48.dp)
-                    ) {
-                        Text(shikString("اجازه و واردکردن مخاطبین", "Allow and import contacts"))
+                when {
+                    received.wireType == "CONTACT_VCF" || received.wireType == "CONTACT_JSON" -> {
+                        if (!hasWriteContactsPermission) {
+                            Button(
+                                onClick = { onRequestContactsPermission(received) },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Text(shikString("اجازه و واردکردن مخاطبین", "Allow and import contacts"))
+                            }
+                        }
                     }
-                }
-                if (received.wireType == "APK" || received.wireType == "APK_BUNDLE") {
-                    Text(
-                        shikString(
-                            "فقط برنامه‌هایی را نصب کن که فرستنده و ناشر آن‌ها را می‌شناسی.",
-                            "Only install apps from senders and publishers you trust."
-                        ),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = ShikColors.TextSecondary
-                    )
-                    Button(
-                        onClick = { onInstallApk(received) },
-                        modifier = Modifier.height(48.dp)
-                    ) {
-                        Text(shikString("نصب برنامه", "Install app"))
+                    received.wireType == "APK" || received.wireType == "APK_BUNDLE" -> {
+                        Button(
+                            onClick = { onInstallApk(received) },
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("install_apk_${item.id}"),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = ShikColors.RoyalBlue)
+                        ) {
+                            Icon(Icons.Outlined.Android, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.size(6.dp))
+                            Text(shikString("نصب برنامه", "Install app"))
+                        }
+                    }
+                    else -> {
+                        Button(
+                            onClick = { onOpenExternal(received) },
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("open_external_${item.id}"),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFFE6F0FF),
+                                contentColor = ShikColors.DeepBlue
+                            )
+                        ) {
+                            Icon(Icons.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.size(6.dp))
+                            Text(shikString("باز کردن", "Open"))
+                        }
                     }
                 }
             }
@@ -625,31 +775,9 @@ private fun TransferItemRowCard(
     }
 }
 
-@Composable
-private fun MetricCard(
-    title: String,
-    value: String,
-    icon: @Composable () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(modifier, color = Color(0xFFF3F7FD), shape = RoundedCornerShape(14.dp)) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            icon()
-            Column {
-                Text(title, color = ShikColors.TextSecondary, style = MaterialTheme.typography.labelSmall)
-                Text(value, color = ShikColors.DeepBlue, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-            }
-        }
-    }
-}
-
-private fun itemStatusLabel(status: TransferItemStatus, isReceiver: Boolean, persian: Boolean): String = when (status) {
+private fun itemStatusLabel(status: TransferItemStatus, isIncoming: Boolean, persian: Boolean): String = when (status) {
     TransferItemStatus.QUEUED -> if (persian) "در صف" else "Queued"
-    TransferItemStatus.TRANSFERRING -> if (isReceiver) (if (persian) "در حال دریافت" else "Receiving") else (if (persian) "در حال ارسال" else "Sending")
+    TransferItemStatus.TRANSFERRING -> if (isIncoming) (if (persian) "در حال دریافت" else "Receiving") else (if (persian) "در حال ارسال" else "Sending")
     TransferItemStatus.COMPLETED -> if (persian) "تکمیل شد" else "Done"
     TransferItemStatus.CANCELLED -> if (persian) "لغو شد" else "Cancelled"
     TransferItemStatus.FAILED -> if (persian) "ناموفق" else "Failed"
@@ -661,15 +789,16 @@ private fun statusLabel(status: TransferStatus, persian: Boolean): String = when
     TransferStatus.WAITING -> if (persian) "در انتظار" else "Waiting"
     TransferStatus.CONNECTING -> if (persian) "در حال اتصال" else "Connecting"
     TransferStatus.AUTHENTICATING -> if (persian) "احراز هویت" else "Authenticating"
+    TransferStatus.CONNECTED -> if (persian) "متصل (آماده دوطرفه)" else "Connected"
     TransferStatus.TRANSFERRING -> if (persian) "در حال انتقال" else "Transferring"
     TransferStatus.PROCESSING -> if (persian) "پردازش فایل‌ها" else "Processing"
     TransferStatus.COMPLETED -> if (persian) "تکمیل شد" else "Completed"
     TransferStatus.FAILED -> if (persian) "ناموفق" else "Failed"
-    TransferStatus.CANCELLED -> if (persian) "لغو شد" else "Cancelled"
+    TransferStatus.CANCELLED -> if (persian) "قطع شد" else "Disconnected"
 }
 
 private fun statusColor(status: TransferStatus): Color = when (status) {
-    TransferStatus.COMPLETED -> Color(0xFF168653)
+    TransferStatus.COMPLETED, TransferStatus.CONNECTED -> Color(0xFF168653)
     TransferStatus.FAILED, TransferStatus.CANCELLED -> Color(0xFFB3261E)
     else -> ShikColors.RoyalBlue
 }

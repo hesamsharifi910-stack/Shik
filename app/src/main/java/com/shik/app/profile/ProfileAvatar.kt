@@ -1,7 +1,6 @@
 package com.shik.app.profile
 
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -118,19 +117,19 @@ fun AvatarSelector(selectedAvatarId: String, onSelect: (String) -> Unit) {
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         listOf("blue", "cyan", "violet", "navy").forEach { avatarId ->
+            val selected = selectedAvatarId == avatarId
             Surface(
                 modifier = Modifier
-                    .size(58.dp)
-                    .border(
-                        width = if (selectedAvatarId == avatarId) 2.5.dp else 1.dp,
-                        color = if (selectedAvatarId == avatarId) MaterialTheme.colorScheme.primary else Color(0x3390A7D8),
-                        shape = CircleShape
-                    )
+                    .size(if (selected) 62.dp else 56.dp)
                     .clickable { onSelect(avatarId) },
                 shape = CircleShape,
-                color = Color.Transparent
+                shadowElevation = if (selected) 8.dp else 2.dp,
+                color = if (selected) Color.White else Color.Transparent
             ) {
-                PresetAvatarView(avatarId = avatarId, size = 58.dp)
+                PresetAvatarView(
+                    avatarId = avatarId,
+                    size = if (selected) 62.dp else 56.dp
+                )
             }
         }
     }

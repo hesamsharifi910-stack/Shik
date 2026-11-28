@@ -1,14 +1,6 @@
 package com.shik.app.onboarding
 
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.CircularProgressIndicator
@@ -22,11 +14,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalLayoutDirection
 import com.shik.app.data.ShikUserProfile
 import com.shik.app.data.UserPreferencesRepository
 import com.shik.app.profile.ProfileSetupScreen
 import com.shik.app.ui.locale.ShikAppRoot
 import com.shik.app.ui.locale.ShikLanguage
+import com.shik.app.ui.theme.shikPageTransition
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 
@@ -57,20 +51,17 @@ fun OnboardingNavGraph(
             if (profile.isOnboardingCompleted) {
                 homeContent(profile)
             } else {
+                val layoutDirection = LocalLayoutDirection.current
                 AnimatedContent(
                     targetState = currentRoute,
                     modifier = Modifier.fillMaxSize(),
                     transitionSpec = {
-                        (slideInHorizontally(
-                            initialOffsetX = { fullWidth -> fullWidth },
-                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
-                        ) + fadeIn()).togetherWith(
-                            slideOutHorizontally(
-                                targetOffsetX = { fullWidth -> -fullWidth / 4 },
-                                animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
-                            ) + fadeOut()
+                        shikPageTransition(
+                            isForward = targetState.ordinal >= initialState.ordinal,
+                            layoutDirection = layoutDirection
                         )
                     },
+                    contentKey = { it },
                     label = "shik_onboarding_transition"
                 ) { route ->
                     when (route) {

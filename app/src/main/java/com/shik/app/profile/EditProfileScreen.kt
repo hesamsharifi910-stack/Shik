@@ -7,7 +7,6 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -75,6 +74,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.shik.app.BuildConfig
 import com.shik.app.data.ShikUserProfile
 import com.shik.app.data.UserPreferencesRepository
 import com.shik.app.ui.locale.shikString
@@ -199,7 +199,7 @@ fun EditProfileScreen(
                                 .size(108.dp)
                                 .shadow(8.dp, CircleShape)
                                 .clip(CircleShape)
-                                .border(3.dp, Color.White, CircleShape)
+                                .background(Color.White)
                                 .clickable(enabled = !processingPhoto) {
                                     photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                                 }
@@ -448,7 +448,13 @@ fun EditProfileScreen(
                     }
                 }
 
-                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "Shik v${BuildConfig.VERSION_NAME}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = ShikColors.TextSecondary,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(top = 4.dp, bottom = 8.dp).testTag("edit_profile_version_label")
+                )
             }
 
             // Bottom Save Bar
@@ -537,14 +543,10 @@ private fun LanguageChoiceChip(
         modifier = modifier
             .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
-            .border(
-                width = if (selected) 2.dp else 1.dp,
-                color = if (selected) ShikColors.RoyalBlue else Color(0x3390A7D8),
-                shape = RoundedCornerShape(14.dp)
-            ),
+            .clickable(onClick = onClick),
         shape = RoundedCornerShape(14.dp),
-        color = if (selected) Color(0xFFE7F0FF) else Color.White.copy(alpha = 0.85f)
+        shadowElevation = if (selected) 3.dp else 1.dp,
+        color = if (selected) Color(0xFFE0ECFF) else Color.White.copy(alpha = 0.88f)
     ) {
         Box(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),

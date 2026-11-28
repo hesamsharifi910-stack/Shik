@@ -1,4 +1,7 @@
-@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@file:OptIn(
+    androidx.compose.foundation.layout.ExperimentalLayoutApi::class,
+    androidx.compose.foundation.ExperimentalFoundationApi::class
+)
 
 package com.shik.app.content
 
@@ -13,8 +16,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -46,33 +49,38 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.Archive
+import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Contacts
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Image as ImageIcon
 import androidx.compose.material.icons.outlined.MusicNote
+import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.ScrollableTabRow
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -86,10 +94,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -100,42 +110,61 @@ import coil.size.Precision
 import com.shik.app.ui.locale.shikString
 import com.shik.app.ui.theme.ShikColors
 import com.shik.app.ui.theme.shikGlass
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
-private const val TAB_APPS = 0
-private const val TAB_PHOTOS = 1
-private const val TAB_VIDEOS = 2
-private const val TAB_FILES = 3
-private const val TAB_CONTACTS = 4
+const val PICKER_TAB_APPS = 0
+const val PICKER_TAB_PHOTOS = 1
+const val PICKER_TAB_VIDEOS = 2
+const val PICKER_TAB_MUSIC = 3
+const val PICKER_TAB_FILES = 4
+const val PICKER_TAB_CONTACTS = 5
+
+private enum class FileBrowseFilter {
+    DIRECTORY, DOCUMENTS, ARCHIVES, DOWNLOADS
+}
 
 @Composable
 fun ContentPickerScreen(
     onBack: () -> Unit,
     onSendSelected: (List<ShikContentItem>) -> Unit,
-    isAppendMode: Boolean = false
+    isAppendMode: Boolean = false,
+    initialTab: Int = PICKER_TAB_APPS,
+    onTabChanged: (Int) -> Unit = {}
 ) {
     val context = LocalContext.current
-    BackHandler(onBack = onBack)
     val repository = remember(context) { DataExtractorsRepository(context.applicationContext) }
     val scope = rememberCoroutineScope()
+
+    var previewItem by remember { mutableStateOf<ShikContentItem?>(null) }
 
     var refreshCounter by remember { mutableIntStateOf(0) }
     var loadingApps by remember { mutableStateOf(true) }
     var loadingPhotos by remember { mutableStateOf(true) }
     var loadingVideos by remember { mutableStateOf(true) }
+    var loadingMusic by remember { mutableStateOf(true) }
     var loadingFiles by remember { mutableStateOf(true) }
     var loadingContacts by remember { mutableStateOf(true) }
 
     var apps by remember { mutableStateOf(emptyList<ShikContentItem>()) }
     var photos by remember { mutableStateOf(emptyList<ShikContentItem>()) }
     var videos by remember { mutableStateOf(emptyList<ShikContentItem>()) }
+    var music by remember { mutableStateOf(emptyList<ShikContentItem>()) }
     var files by remember { mutableStateOf(emptyList<ShikContentItem>()) }
     var contacts by remember { mutableStateOf(emptyList<ShikContentItem>()) }
-    val selectedMap = remember { mutableStateMapOf<String, ShikContentItem>() }
+
+    // Retain previously selected items when returning from scanner (non-append mode)
+    val selectedMap = remember(isAppendMode) {
+        mutableStateMapOf<String, ShikContentItem>().apply {
+            if (!isAppendMode) {
+                PendingSelectionStore.peek().forEach { item -> put(item.id, item) }
+            }
+        }
+    }
 
     val mediaPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -183,13 +212,17 @@ fun ContentPickerScreen(
             Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
             Uri.parse("package:${context.packageName}")
         )
-        allFilesSettingsLauncher.launch(intent)
+        runCatching { allFilesSettingsLauncher.launch(intent) }
+            .onFailure {
+                allFilesSettingsLauncher.launch(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+            }
     }
 
     LaunchedEffect(refreshCounter, hasImageAccess, hasVideoAccess, hasAudioAccess, hasContactsAccess, hasAllFilesAccess) {
         loadingApps = true
         loadingPhotos = hasImageAccess
         loadingVideos = hasVideoAccess
+        loadingMusic = hasAudioAccess || hasAllFilesAccess
         loadingFiles = true
         loadingContacts = hasContactsAccess
 
@@ -206,7 +239,13 @@ fun ContentPickerScreen(
             loadingVideos = false
         }
         launch(Dispatchers.IO) {
-            files = runCatching { repository.loadFiles(includeAudio = hasAudioAccess) }.getOrDefault(emptyList())
+            music = if (hasAudioAccess || hasAllFilesAccess) {
+                runCatching { repository.loadMusic(hasAudioPermission = hasAudioAccess) }.getOrDefault(emptyList())
+            } else emptyList()
+            loadingMusic = false
+        }
+        launch(Dispatchers.IO) {
+            files = runCatching { repository.loadFiles() }.getOrDefault(emptyList())
             loadingFiles = false
         }
         launch(Dispatchers.IO) {
@@ -215,20 +254,34 @@ fun ContentPickerScreen(
         }
     }
 
-    val anyLoading = loadingApps || loadingPhotos || loadingVideos || loadingFiles || loadingContacts
-    val selectedCount by remember { derivedStateOf { selectedMap.size } }
-    val selectedBytes by remember {
+    val anyLoading = loadingApps || loadingPhotos || loadingVideos || loadingMusic || loadingFiles || loadingContacts
+    val selectedCount by remember(selectedMap) { derivedStateOf { selectedMap.size } }
+    val selectedBytes by remember(selectedMap) {
         derivedStateOf { selectedMap.values.sumOf { it.sizeBytes.coerceAtLeast(0L) } }
     }
 
-    val toggleSelection: (ShikContentItem) -> Unit = remember {
+    val toggleSelection: (ShikContentItem) -> Unit = remember(selectedMap) {
         { item ->
             if (selectedMap.containsKey(item.id)) selectedMap.remove(item.id)
             else selectedMap[item.id] = item
         }
     }
 
-    val pagerState = androidx.compose.foundation.pager.rememberPagerState(pageCount = { 5 })
+    val pagerState = androidx.compose.foundation.pager.rememberPagerState(
+        initialPage = initialTab.coerceIn(0, 5),
+        pageCount = { 6 }
+    )
+    LaunchedEffect(pagerState.currentPage) {
+        onTabChanged(pagerState.currentPage)
+    }
+
+    // Back handler returns cleanly unless inner preview dialog or directory up handles it
+    BackHandler(enabled = previewItem == null) {
+        if (!isAppendMode) {
+            PendingSelectionStore.replace(selectedMap.values.toList())
+        }
+        onBack()
+    }
 
     Column(
         modifier = Modifier
@@ -237,7 +290,10 @@ fun ContentPickerScreen(
             .windowInsetsPadding(WindowInsets.safeDrawing)
     ) {
         PickerHeader(
-            onBack = onBack,
+            onBack = {
+                if (!isAppendMode) PendingSelectionStore.replace(selectedMap.values.toList())
+                onBack()
+            },
             onRefresh = { refreshCounter++ },
             isLoading = anyLoading,
             isAppendMode = isAppendMode
@@ -247,6 +303,7 @@ fun ContentPickerScreen(
             shikString("برنامه‌ها", "Apps"),
             shikString("تصاویر", "Photos"),
             shikString("ویدئوها", "Videos"),
+            shikString("موسیقی", "Music"),
             shikString("فایل‌ها", "Files"),
             shikString("مخاطبین", "Contacts")
         )
@@ -271,39 +328,52 @@ fun ContentPickerScreen(
             modifier = Modifier.weight(1f).fillMaxWidth()
         ) { page ->
             when (page) {
-                TAB_APPS -> AppsPage(
+                PICKER_TAB_APPS -> AppsPage(
                     items = apps,
                     selectedMap = selectedMap,
                     isLoading = loadingApps,
                     onToggle = toggleSelection
                 )
-                TAB_PHOTOS -> PhotosPage(
+                PICKER_TAB_PHOTOS -> PhotosPage(
                     photos = photos,
                     selectedMap = selectedMap,
                     isLoading = loadingPhotos,
                     hasAccess = hasImageAccess,
                     onRequestAccess = ::requestImagePermission,
-                    onToggle = toggleSelection
+                    onToggle = toggleSelection,
+                    onLongPress = { previewItem = it }
                 )
-                TAB_VIDEOS -> VideosPage(
+                PICKER_TAB_VIDEOS -> VideosPage(
                     videos = videos,
                     selectedMap = selectedMap,
                     isLoading = loadingVideos,
                     hasAccess = hasVideoAccess,
                     onRequestAccess = ::requestVideoPermission,
-                    onToggle = toggleSelection
+                    onToggle = toggleSelection,
+                    onLongPress = { previewItem = it }
                 )
-                TAB_FILES -> FilesPage(
+                PICKER_TAB_MUSIC -> MusicPage(
+                    tracks = music,
+                    selectedMap = selectedMap,
+                    isLoading = loadingMusic,
+                    hasAccess = hasAudioAccess || hasAllFilesAccess,
+                    onRequestAccess = ::requestAudioPermission,
+                    onToggle = toggleSelection,
+                    onLongPress = { previewItem = it }
+                )
+                PICKER_TAB_FILES -> FilesPage(
+                    repository = repository,
                     files = files,
                     selectedMap = selectedMap,
                     isLoading = loadingFiles,
                     hasAllFilesAccess = hasAllFilesAccess,
-                    hasAudioAccess = hasAudioAccess,
-                    onRequestMediaAccess = ::requestAudioPermission,
+                    refreshCounter = refreshCounter,
+                    previewOpen = previewItem != null,
                     onRequestAllFilesAccess = ::openAllFilesSettings,
-                    onToggle = toggleSelection
+                    onToggle = toggleSelection,
+                    onLongPress = { previewItem = it }
                 )
-                TAB_CONTACTS -> ContactsPage(
+                PICKER_TAB_CONTACTS -> ContactsPage(
                     contacts = contacts,
                     selectedMap = selectedMap,
                     isLoading = loadingContacts,
@@ -317,7 +387,8 @@ fun ContentPickerScreen(
                             contacts.forEach { selectedMap[it.id] = it }
                         }
                     },
-                    onToggle = toggleSelection
+                    onToggle = toggleSelection,
+                    onLongPress = { previewItem = it }
                 )
             }
         }
@@ -326,8 +397,22 @@ fun ContentPickerScreen(
             selectedCount = selectedCount,
             selectedBytes = selectedBytes,
             isAppendMode = isAppendMode,
-            onClear = { selectedMap.clear() },
-            onSend = { onSendSelected(selectedMap.values.toList()) }
+            onClear = {
+                selectedMap.clear()
+                if (!isAppendMode) PendingSelectionStore.clear()
+            },
+            onSend = {
+                val chosen = selectedMap.values.toList()
+                if (!isAppendMode) PendingSelectionStore.replace(chosen)
+                onSendSelected(chosen)
+            }
+        )
+    }
+
+    previewItem?.let { target ->
+        MediaAndFileViewerDialog(
+            item = target,
+            onDismiss = { previewItem = null }
         )
     }
 }
@@ -344,7 +429,7 @@ private fun PickerHeader(onBack: () -> Unit, onRefresh: () -> Unit, isLoading: B
         }
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                if (isAppendMode) shikString("افزودن به انتقال فعلی", "Add to active transfer")
+                if (isAppendMode) shikString("افزودن به انتقال فعلی", "Add to active connection")
                 else shikString("انتخاب محتوا", "Choose content"),
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold,
@@ -353,11 +438,11 @@ private fun PickerHeader(onBack: () -> Unit, onRefresh: () -> Unit, isLoading: B
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                if (isAppendMode) shikString("فایل‌های تازه بلافاصله به صف ارسال اضافه می‌شوند", "New items will be appended to the live queue")
-                else shikString("موارد دلخواهت را برای ارسال انتخاب کن", "Select the items you want to send"),
+                if (isAppendMode) shikString("فایل‌های تازه مستقیماً بدون اسکن مجدد ارسال می‌شوند", "New items send immediately without re-scanning")
+                else shikString("لمس برای انتخاب • نگه داشتن برای بازکردن", "Tap to select • Long-press to open"),
                 style = MaterialTheme.typography.bodySmall,
                 color = ShikColors.TextSecondary,
-                maxLines = 2,
+                maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
         }
@@ -366,6 +451,31 @@ private fun PickerHeader(onBack: () -> Unit, onRefresh: () -> Unit, isLoading: B
             else Icon(Icons.Outlined.Refresh, contentDescription = shikString("به‌روزرسانی", "Refresh"), tint = ShikColors.RoyalBlue)
         }
     }
+}
+
+@Composable
+private fun BorderlessSearchField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    modifier: Modifier = Modifier
+) {
+    TextField(
+        value = value,
+        onValueChange = onValueChange,
+        modifier = modifier.fillMaxWidth(),
+        singleLine = true,
+        leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null, tint = ShikColors.RoyalBlue) },
+        placeholder = { Text(placeholder, color = ShikColors.TextSecondary) },
+        shape = RoundedCornerShape(18.dp),
+        colors = TextFieldDefaults.colors(
+            focusedContainerColor = Color.White,
+            unfocusedContainerColor = Color.White,
+            focusedIndicatorColor = Color.Transparent,
+            unfocusedIndicatorColor = Color.Transparent,
+            disabledIndicatorColor = Color.Transparent
+        )
+    )
 }
 
 @Composable
@@ -381,6 +491,12 @@ private fun AppsPage(
     val userAppsCount = remember(items) { items.count { !it.isSystemApp } }
     val systemAppsCount = remember(items) { items.count { it.isSystemApp } }
 
+    LaunchedEffect(items) {
+        if (items.isNotEmpty() && items.none { !it.isSystemApp }) {
+            includeSystemApps = true
+        }
+    }
+
     val filteredApps by remember(items, searchQuery, includeSystemApps) {
         derivedStateOf {
             val trimmed = searchQuery.trim()
@@ -392,7 +508,7 @@ private fun AppsPage(
         }
     }
 
-    if (isLoading) return LoadingState()
+    if (isLoading && items.isEmpty()) return LoadingState()
     if (items.isEmpty()) return EmptyState(
         icon = { Icon(Icons.Outlined.Apps, contentDescription = null, tint = ShikColors.RoyalBlue, modifier = Modifier.size(42.dp)) },
         title = shikString("برنامه‌ای پیدا نشد", "No installed apps found"),
@@ -401,17 +517,11 @@ private fun AppsPage(
 
     val listState = rememberLazyListState()
     Column(modifier = Modifier.fillMaxSize()) {
-        OutlinedTextField(
+        BorderlessSearchField(
             value = searchQuery,
             onValueChange = { searchQuery = it },
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 6.dp)
-                .testTag("apps_search_input"),
-            singleLine = true,
-            leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
-            placeholder = { Text(shikString("جست‌وجوی برنامه یا پکیج", "Search apps or package name")) },
-            shape = RoundedCornerShape(18.dp)
+            placeholder = shikString("جست‌وجوی برنامه یا پکیج", "Search apps or package name"),
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp).testTag("apps_search_input")
         )
         FlowRow(
             modifier = Modifier
@@ -420,16 +530,16 @@ private fun AppsPage(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            FilterChip(
+            SoftFilterChip(
                 selected = !includeSystemApps,
                 onClick = { includeSystemApps = false },
-                label = { Text(shikString("برنامه‌های کاربر ($userAppsCount)", "User apps ($userAppsCount)")) },
+                label = shikString("برنامه‌های کاربر ($userAppsCount)", "User apps ($userAppsCount)"),
                 modifier = Modifier.testTag("filter_user_apps_chip")
             )
-            FilterChip(
+            SoftFilterChip(
                 selected = includeSystemApps,
                 onClick = { includeSystemApps = true },
-                label = { Text(shikString("همه + سیستمی (${userAppsCount + systemAppsCount})", "Include system (${userAppsCount + systemAppsCount})")) },
+                label = shikString("همه + سیستمی (${userAppsCount + systemAppsCount})", "Include system (${userAppsCount + systemAppsCount})"),
                 modifier = Modifier.testTag("filter_system_apps_chip")
             )
         }
@@ -443,6 +553,7 @@ private fun AppsPage(
         } else {
             LazyColumn(
                 state = listState,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
                 contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 18.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -454,7 +565,8 @@ private fun AppsPage(
                     SelectableContentRow(
                         item = item,
                         selected = selectedMap.containsKey(item.id),
-                        onToggle = onToggle
+                        onToggle = onToggle,
+                        onLongPress = null
                     )
                 }
             }
@@ -469,7 +581,8 @@ private fun PhotosPage(
     isLoading: Boolean,
     hasAccess: Boolean,
     onRequestAccess: () -> Unit,
-    onToggle: (ShikContentItem) -> Unit
+    onToggle: (ShikContentItem) -> Unit,
+    onLongPress: (ShikContentItem) -> Unit
 ) {
     if (!hasAccess) return PermissionPrompt(
         title = shikString("دسترسی تصاویر فعال نیست", "Photo access is not enabled"),
@@ -528,7 +641,8 @@ private fun PhotosPage(
                     selected = selectedMap.containsKey(item.id),
                     thumbSizePx = 256,
                     cachePrefix = "pthumb_",
-                    onToggle = onToggle
+                    onToggle = onToggle,
+                    onLongPress = onLongPress
                 )
             }
         }
@@ -542,7 +656,8 @@ private fun VideosPage(
     isLoading: Boolean,
     hasAccess: Boolean,
     onRequestAccess: () -> Unit,
-    onToggle: (ShikContentItem) -> Unit
+    onToggle: (ShikContentItem) -> Unit,
+    onLongPress: (ShikContentItem) -> Unit
 ) {
     if (!hasAccess) return PermissionPrompt(
         title = shikString("دسترسی ویدئوها فعال نیست", "Video access is not enabled"),
@@ -575,107 +690,62 @@ private fun VideosPage(
                 showDuration = true,
                 thumbSizePx = 360,
                 cachePrefix = "vthumb_",
-                onToggle = onToggle
+                onToggle = onToggle,
+                onLongPress = onLongPress
             )
         }
     }
 }
 
 @Composable
-private fun FilesPage(
-    files: List<ShikContentItem>,
+private fun MusicPage(
+    tracks: List<ShikContentItem>,
     selectedMap: Map<String, ShikContentItem>,
     isLoading: Boolean,
-    hasAllFilesAccess: Boolean,
-    hasAudioAccess: Boolean,
-    onRequestMediaAccess: () -> Unit,
-    onRequestAllFilesAccess: () -> Unit,
-    onToggle: (ShikContentItem) -> Unit
+    hasAccess: Boolean,
+    onRequestAccess: () -> Unit,
+    onToggle: (ShikContentItem) -> Unit,
+    onLongPress: (ShikContentItem) -> Unit
 ) {
-    var search by remember { mutableStateOf("") }
-    var selectedGroup by remember { mutableStateOf<ShikFileGroup?>(null) }
-    val filteredItems by remember(files, search, selectedGroup) {
+    if (!hasAccess) return PermissionPrompt(
+        title = shikString("دسترسی موسیقی فعال نیست", "Music access is not enabled"),
+        message = shikString("برای نمایش آهنگ‌ها و کاور آلبوم، دسترسی صوتی را فعال کن.", "Grant audio permission to browse songs and cover art."),
+        buttonText = shikString("فعال‌کردن دسترسی موسیقی", "Grant music access"),
+        onClick = onRequestAccess
+    )
+    if (isLoading) return LoadingState()
+    if (tracks.isEmpty()) return EmptyState(
+        icon = { Icon(Icons.Outlined.MusicNote, contentDescription = null, tint = ShikColors.RoyalBlue, modifier = Modifier.size(42.dp)) },
+        title = shikString("آهنگی پیدا نشد", "No music found"),
+        message = shikString("فایل‌های صوتی و آهنگ‌های دستگاه اینجا نمایش داده می‌شوند.", "Audio files and songs on your device appear here.")
+    )
+
+    var searchQuery by remember { mutableStateOf("") }
+    val filteredTracks by remember(tracks, searchQuery) {
         derivedStateOf {
-            files.filter { item ->
-                (selectedGroup == null || item.fileGroup == selectedGroup) &&
-                    (search.isBlank() || item.name.contains(search, ignoreCase = true) || item.subtitle.contains(search, ignoreCase = true))
+            val q = searchQuery.trim()
+            if (q.isEmpty()) tracks
+            else tracks.filter {
+                it.name.contains(q, ignoreCase = true) ||
+                    it.artist.contains(q, ignoreCase = true) ||
+                    it.subtitle.contains(q, ignoreCase = true)
             }
         }
     }
     val listState = rememberLazyListState()
 
     Column(modifier = Modifier.fillMaxSize()) {
-        OutlinedTextField(
-            value = search,
-            onValueChange = { search = it },
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
-            singleLine = true,
-            leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
-            placeholder = { Text(shikString("جست‌وجوی فایل‌ها", "Search files")) },
-            shape = RoundedCornerShape(18.dp)
+        BorderlessSearchField(
+            value = searchQuery,
+            onValueChange = { searchQuery = it },
+            placeholder = shikString("جست‌وجوی آهنگ یا خواننده", "Search songs or artist"),
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp).testTag("music_search_input")
         )
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(7.dp)
-        ) {
-            FileGroupChip(shikString("همه", "All"), selectedGroup == null) { selectedGroup = null }
-            FileGroupChip(shikString("اسناد", "Documents"), selectedGroup == ShikFileGroup.DOCUMENT) { selectedGroup = ShikFileGroup.DOCUMENT }
-            FileGroupChip(shikString("فشرده", "Archives"), selectedGroup == ShikFileGroup.ARCHIVE) { selectedGroup = ShikFileGroup.ARCHIVE }
-            FileGroupChip(shikString("موسیقی", "Music"), selectedGroup == ShikFileGroup.MUSIC) { selectedGroup = ShikFileGroup.MUSIC }
-            FileGroupChip(shikString("دانلودها", "Downloads"), selectedGroup == ShikFileGroup.DOWNLOAD) { selectedGroup = ShikFileGroup.DOWNLOAD }
-        }
-
-        if (!hasAllFilesAccess) {
-            Card(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 9.dp),
-                colors = CardDefaults.cardColors(containerColor = ShikColors.GlassWhite),
-                shape = RoundedCornerShape(18.dp)
-            ) {
-                Column(modifier = Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                    Text(
-                        shikString("دسترسی فایل‌های عمومی محدود است", "General file access is limited"),
-                        color = ShikColors.DeepBlue,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Text(
-                        shikString(
-                            "برای اسناد، آرشیوها و پوشه دانلودها، دسترسی ویژه مدیریت فایل لازم است. این دسترسی اختیاری است؛ موسیقی با مجوز رسانه جداگانه قابل نمایش است.",
-                            "Documents, archives and arbitrary Downloads files require optional all-files access. Music can be browsed separately with media permission."
-                        ),
-                        color = ShikColors.TextSecondary,
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Button(
-                            onClick = onRequestAllFilesAccess,
-                            modifier = Modifier.heightIn(min = 48.dp),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
-                        ) {
-                            Text(shikString("فعال‌سازی فایل‌ها", "Enable file access"))
-                        }
-                        if (!hasAudioAccess) {
-                            TextButton(
-                                onClick = onRequestMediaAccess,
-                                modifier = Modifier.heightIn(min = 48.dp)
-                            ) {
-                                Text(shikString("دسترسی موسیقی", "Music access"))
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        if (isLoading) return@Column LoadingState()
-        if (filteredItems.isEmpty()) {
+        if (filteredTracks.isEmpty()) {
             EmptyState(
-                icon = { Icon(Icons.Outlined.FolderOpen, contentDescription = null, tint = ShikColors.RoyalBlue, modifier = Modifier.size(42.dp)) },
-                title = shikString("فایلی پیدا نشد", "No files found"),
-                message = shikString("دسترسی لازم را فعال کن یا عبارت جست‌وجو را تغییر بده.", "Grant the required access or change your search.")
+                icon = { Icon(Icons.Outlined.MusicNote, contentDescription = null, tint = ShikColors.RoyalBlue, modifier = Modifier.size(42.dp)) },
+                title = shikString("آهنگی پیدا نشد", "No matching songs"),
+                message = shikString("عبارت جست‌وجو را تغییر بده.", "Try a different search query.")
             )
         } else {
             LazyColumn(
@@ -684,14 +754,15 @@ private fun FilesPage(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 items(
-                    items = filteredItems,
+                    items = filteredTracks,
                     key = { it.id },
-                    contentType = { "file_row" }
+                    contentType = { "music_row" }
                 ) { item ->
                     SelectableContentRow(
                         item = item,
                         selected = selectedMap.containsKey(item.id),
-                        onToggle = onToggle
+                        onToggle = onToggle,
+                        onLongPress = onLongPress
                     )
                 }
             }
@@ -700,11 +771,322 @@ private fun FilesPage(
 }
 
 @Composable
-private fun FileGroupChip(label: String, selected: Boolean, onClick: () -> Unit) {
+private fun FilesPage(
+    repository: DataExtractorsRepository,
+    files: List<ShikContentItem>,
+    selectedMap: Map<String, ShikContentItem>,
+    isLoading: Boolean,
+    hasAllFilesAccess: Boolean,
+    refreshCounter: Int,
+    previewOpen: Boolean,
+    onRequestAllFilesAccess: () -> Unit,
+    onToggle: (ShikContentItem) -> Unit,
+    onLongPress: (ShikContentItem) -> Unit
+) {
+    val rootPath = remember { Environment.getExternalStorageDirectory().absolutePath }
+    var currentDirPath by remember { mutableStateOf(rootPath) }
+    var directoryEntries by remember { mutableStateOf(emptyList<DirectoryEntry>()) }
+    var loadingDir by remember { mutableStateOf(false) }
+
+    var search by remember { mutableStateOf("") }
+    var activeFilter by remember { mutableStateOf(FileBrowseFilter.DIRECTORY) }
+
+    // Navigate back up inside folder hierarchy cleanly before leaving picker
+    BackHandler(enabled = hasAllFilesAccess && activeFilter == FileBrowseFilter.DIRECTORY && search.isBlank() && currentDirPath != rootPath && !previewOpen) {
+        val parent = File(currentDirPath).parentFile?.absolutePath ?: rootPath
+        currentDirPath = if (parent.length >= rootPath.length) parent else rootPath
+    }
+
+    LaunchedEffect(currentDirPath, hasAllFilesAccess, refreshCounter) {
+        if (hasAllFilesAccess) {
+            loadingDir = true
+            directoryEntries = repository.listDirectory(currentDirPath)
+            loadingDir = false
+        } else {
+            directoryEntries = emptyList()
+        }
+    }
+
+    val useGlobalSearchOrCategory = search.isNotBlank() || activeFilter != FileBrowseFilter.DIRECTORY || !hasAllFilesAccess
+
+    val filteredGlobalFiles by remember(files, search, activeFilter) {
+        derivedStateOf {
+            val targetGroup = when (activeFilter) {
+                FileBrowseFilter.DOCUMENTS -> ShikFileGroup.DOCUMENT
+                FileBrowseFilter.ARCHIVES -> ShikFileGroup.ARCHIVE
+                FileBrowseFilter.DOWNLOADS -> ShikFileGroup.DOWNLOAD
+                FileBrowseFilter.DIRECTORY -> null
+            }
+            files.filter { item ->
+                (targetGroup == null || item.fileGroup == targetGroup) &&
+                    (search.isBlank() ||
+                        item.name.contains(search, ignoreCase = true) ||
+                        item.subtitle.contains(search, ignoreCase = true) ||
+                        (item.filePath?.contains(search, ignoreCase = true) == true))
+            }
+        }
+    }
+
+    val listState = rememberLazyListState()
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        BorderlessSearchField(
+            value = search,
+            onValueChange = { search = it },
+            placeholder = shikString("جست‌وجو در همه پوشه‌ها و فایل‌ها", "Search across all folders and files"),
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp).testTag("files_search_input")
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(7.dp)
+        ) {
+            SoftFilterChip(
+                selected = activeFilter == FileBrowseFilter.DIRECTORY,
+                onClick = { activeFilter = FileBrowseFilter.DIRECTORY },
+                label = shikString("پوشه‌ها و فایل‌ها", "Folders & Files")
+            )
+            SoftFilterChip(
+                selected = activeFilter == FileBrowseFilter.DOCUMENTS,
+                onClick = { activeFilter = FileBrowseFilter.DOCUMENTS },
+                label = shikString("اسناد", "Documents")
+            )
+            SoftFilterChip(
+                selected = activeFilter == FileBrowseFilter.ARCHIVES,
+                onClick = { activeFilter = FileBrowseFilter.ARCHIVES },
+                label = shikString("فشرده", "Archives")
+            )
+            SoftFilterChip(
+                selected = activeFilter == FileBrowseFilter.DOWNLOADS,
+                onClick = { activeFilter = FileBrowseFilter.DOWNLOADS },
+                label = shikString("دانلودها", "Downloads")
+            )
+        }
+
+        if (!hasAllFilesAccess) {
+            Surface(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+                color = ShikColors.GlassWhite,
+                shape = RoundedCornerShape(18.dp),
+                shadowElevation = 2.dp
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        shikString("برای مرور پوشه‌ها و ریشه حافظه، دسترسی مدیریت فایل را فعال کن", "Enable file management access to browse device folders"),
+                        color = ShikColors.DeepBlue,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Button(
+                        onClick = onRequestAllFilesAccess,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = ShikColors.RoyalBlue)
+                    ) {
+                        Text(shikString("فعال‌سازی مرورگر فایل", "Enable folder browser"))
+                    }
+                }
+            }
+        } else if (!useGlobalSearchOrCategory) {
+            // Directory Breadcrumb Header
+            val relativeSegments = remember(currentDirPath, rootPath) {
+                if (currentDirPath == rootPath) emptyList()
+                else currentDirPath.removePrefix(rootPath).trimStart('/').split('/').filter { it.isNotBlank() }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (currentDirPath != rootPath) {
+                    Surface(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .clickable {
+                                val parent = File(currentDirPath).parentFile?.absolutePath ?: rootPath
+                                currentDirPath = if (parent.length >= rootPath.length) parent else rootPath
+                            },
+                        shape = CircleShape,
+                        color = Color.White
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(Icons.Outlined.ArrowUpward, contentDescription = shikString("پوشه بالا", "Up folder"), tint = ShikColors.RoyalBlue, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = if (relativeSegments.isEmpty()) ShikColors.RoyalBlue else Color.White,
+                        modifier = Modifier.clip(RoundedCornerShape(50)).clickable { currentDirPath = rootPath }
+                    ) {
+                        Text(
+                            text = shikString("حافظه داخلی", "Internal"),
+                            color = if (relativeSegments.isEmpty()) Color.White else ShikColors.DeepBlue,
+                            style = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+                    relativeSegments.forEachIndexed { idx, segment ->
+                        Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, contentDescription = null, tint = ShikColors.TextSecondary, modifier = Modifier.size(18.dp))
+                        val isLast = idx == relativeSegments.lastIndex
+                        val targetPath = rootPath + "/" + relativeSegments.take(idx + 1).joinToString("/")
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = if (isLast) ShikColors.RoyalBlue else Color.White,
+                            modifier = Modifier.clip(RoundedCornerShape(50)).clickable { currentDirPath = targetPath }
+                        ) {
+                            Text(
+                                text = segment,
+                                color = if (isLast) Color.White else ShikColors.DeepBlue,
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (useGlobalSearchOrCategory) {
+            if (isLoading) return@Column LoadingState()
+            if (filteredGlobalFiles.isEmpty()) {
+                EmptyState(
+                    icon = { Icon(Icons.Outlined.FolderOpen, contentDescription = null, tint = ShikColors.RoyalBlue, modifier = Modifier.size(42.dp)) },
+                    title = shikString("فایلی پیدا نشد", "No files found"),
+                    message = shikString("عبارت جست‌وجو یا دسته‌بندی را تغییر بده.", "Try a different search or filter.")
+                )
+            } else {
+                LazyColumn(
+                    state = listState,
+                    contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 18.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(
+                        items = filteredGlobalFiles,
+                        key = { it.id },
+                        contentType = { "file_row" }
+                    ) { item ->
+                        SelectableContentRow(
+                            item = item,
+                            selected = selectedMap.containsKey(item.id),
+                            onToggle = onToggle,
+                            onLongPress = onLongPress
+                        )
+                    }
+                }
+            }
+        } else {
+            if (loadingDir) return@Column LoadingState()
+            if (directoryEntries.isEmpty()) {
+                EmptyState(
+                    icon = { Icon(Icons.Outlined.FolderOpen, contentDescription = null, tint = ShikColors.RoyalBlue, modifier = Modifier.size(42.dp)) },
+                    title = shikString("این پوشه خالی است", "This folder is empty"),
+                    message = shikString("موردی در این پوشه وجود ندارد.", "No items found in this directory.")
+                )
+            } else {
+                LazyColumn(
+                    state = listState,
+                    contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 18.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(
+                        items = directoryEntries,
+                        key = { it.id },
+                        contentType = { if (it.isDirectory) "dir_row" else "file_row" }
+                    ) { entry ->
+                        if (entry.isDirectory) {
+                            DirectoryFolderRow(
+                                entry = entry,
+                                onOpen = { currentDirPath = entry.path }
+                            )
+                        } else {
+                            entry.contentItem?.let { fileItem ->
+                                SelectableContentRow(
+                                    item = fileItem,
+                                    selected = selectedMap.containsKey(fileItem.id),
+                                    onToggle = onToggle,
+                                    onLongPress = onLongPress
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DirectoryFolderRow(entry: DirectoryEntry, onOpen: () -> Unit) {
+    Surface(
+        color = Color.White,
+        shape = RoundedCornerShape(17.dp),
+        shadowElevation = 1.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(17.dp))
+            .clickable(onClick = onOpen)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier.size(46.dp).clip(RoundedCornerShape(12.dp)).background(Color(0xFFE7F1FF)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Outlined.Folder, contentDescription = null, tint = ShikColors.RoyalBlue, modifier = Modifier.size(26.dp))
+            }
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = entry.name,
+                    color = ShikColors.TextPrimary,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = shikString("${entry.childCount} مورد", "${entry.childCount} items"),
+                    color = ShikColors.TextSecondary,
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1
+                )
+            }
+            Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, contentDescription = null, tint = ShikColors.TextSecondary)
+        }
+    }
+}
+
+@Composable
+private fun SoftFilterChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
     FilterChip(
         selected = selected,
         onClick = onClick,
-        label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        border = null,
+        shape = RoundedCornerShape(50),
+        colors = FilterChipDefaults.filterChipColors(
+            containerColor = Color.White,
+            labelColor = ShikColors.TextSecondary,
+            selectedContainerColor = ShikColors.RoyalBlue,
+            selectedLabelColor = Color.White
+        ),
+        modifier = modifier
     )
 }
 
@@ -716,7 +1098,8 @@ private fun ContactsPage(
     hasAccess: Boolean,
     onRequestAccess: () -> Unit,
     onSelectAll: () -> Unit,
-    onToggle: (ShikContentItem) -> Unit
+    onToggle: (ShikContentItem) -> Unit,
+    onLongPress: (ShikContentItem) -> Unit
 ) {
     if (!hasAccess) return PermissionPrompt(
         title = shikString("دسترسی مخاطبین فعال نیست", "Contacts access is not enabled"),
@@ -763,7 +1146,8 @@ private fun ContactsPage(
                 SelectableContentRow(
                     item = item,
                     selected = selectedMap.containsKey(item.id),
-                    onToggle = onToggle
+                    onToggle = onToggle,
+                    onLongPress = onLongPress
                 )
             }
         }
@@ -774,49 +1158,68 @@ private fun ContactsPage(
 private fun SelectableContentRow(
     item: ShikContentItem,
     selected: Boolean,
-    onToggle: (ShikContentItem) -> Unit
+    onToggle: (ShikContentItem) -> Unit,
+    onLongPress: ((ShikContentItem) -> Unit)?
 ) {
-    val rowBg = if (selected) Color(0xFFE8F0FF) else Color.White
-    val rowBorder = if (selected) ShikColors.RoyalBlue.copy(alpha = 0.48f) else Color(0xFFE6EDF8)
+    val rowBg = if (selected) Color(0xFFE3EEFF) else Color.White
+    val rowShape = RoundedCornerShape(17.dp)
+    val clickModifier = if (onLongPress == null) {
+        Modifier.clickable(role = Role.Checkbox, onClick = { onToggle(item) })
+    } else {
+        Modifier.combinedClickable(
+            role = Role.Checkbox,
+            onClick = { onToggle(item) },
+            onLongClick = { onLongPress(item) }
+        )
+    }
 
-    Row(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(17.dp))
+            .shadow(if (selected) 2.dp else 1.dp, rowShape)
+            .clip(rowShape)
             .background(rowBg)
-            .border(1.dp, rowBorder, RoundedCornerShape(17.dp))
-            .clickable { onToggle(item) }
-            .padding(horizontal = 11.dp, vertical = 9.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+            .then(clickModifier)
+            .testTag("selectable_row_${item.id}")
     ) {
-        ItemLeading(item, Modifier.size(46.dp))
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                text = item.name,
-                color = ShikColors.TextPrimary,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            val subtitle = remember(item.id, item.sizeBytes, item.subtitle, item.type) {
-                when (item.type) {
-                    ShikContentType.CONTACT -> item.subtitle
-                    else -> listOf(item.subtitle, formatByteSize(item.sizeBytes)).filter { it.isNotBlank() }.joinToString(" • ")
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 11.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            ItemLeading(item, Modifier.size(46.dp))
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = item.name,
+                    color = ShikColors.TextPrimary,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                val subtitle = remember(item.id, item.sizeBytes, item.subtitle, item.type, item.durationMillis) {
+                    when (item.type) {
+                        ShikContentType.CONTACT -> item.subtitle
+                        ShikContentType.MUSIC -> listOf(
+                            item.artist.ifBlank { item.subtitle },
+                            formatDuration(item.durationMillis),
+                            formatByteSize(item.sizeBytes)
+                        ).filter { it.isNotBlank() }.joinToString(" • ")
+                        else -> listOf(item.subtitle, formatByteSize(item.sizeBytes)).filter { it.isNotBlank() }.joinToString(" • ")
+                    }
+                }.ifBlank {
+                    if (item.type == ShikContentType.CONTACT) shikString("مخاطب", "Contact") else ""
                 }
-            }.ifBlank {
-                if (item.type == ShikContentType.CONTACT) shikString("مخاطب", "Contact") else ""
+                Text(
+                    text = subtitle,
+                    color = ShikColors.TextSecondary,
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
-            Text(
-                text = subtitle,
-                color = ShikColors.TextSecondary,
-                style = MaterialTheme.typography.labelSmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Checkbox(checked = selected, onCheckedChange = null)
         }
-        Checkbox(checked = selected, onCheckedChange = { onToggle(item) })
     }
 }
 
@@ -828,35 +1231,59 @@ private fun ItemLeading(item: ShikContentItem, modifier: Modifier = Modifier) {
         contentAlignment = Alignment.Center
     ) {
         val pkg = item.packageName
-        if (pkg != null) {
-            val iconRequest = remember(pkg) {
-                ImageRequest.Builder(context)
-                    .data(AppIconRef(pkg))
-                    .size(96, 96)
-                    .memoryCacheKey("app_icon:$pkg")
-                    .crossfade(false)
-                    .build()
-            }
-            AsyncImage(
-                model = iconRequest,
-                contentDescription = item.name,
-                modifier = Modifier.fillMaxSize().padding(4.dp),
-                contentScale = ContentScale.Fit
-            )
-        } else {
-            val icon = when (item.type) {
-                ShikContentType.APP -> Icons.Outlined.Apps
-                ShikContentType.PHOTO -> Icons.Outlined.ImageIcon
-                ShikContentType.VIDEO -> Icons.Outlined.VideoLibrary
-                ShikContentType.CONTACT -> Icons.Outlined.Contacts
-                ShikContentType.FILE -> when (item.fileGroup) {
-                    ShikFileGroup.ARCHIVE -> Icons.Outlined.Archive
-                    ShikFileGroup.MUSIC -> Icons.Outlined.MusicNote
-                    ShikFileGroup.DOWNLOAD -> Icons.Outlined.Download
-                    else -> Icons.Outlined.Description
+        val isAudio = item.type == ShikContentType.MUSIC ||
+            item.fileGroup == ShikFileGroup.MUSIC ||
+            item.mimeType?.startsWith("audio/") == true
+        when {
+            pkg != null -> {
+                val iconRequest = remember(pkg) {
+                    ImageRequest.Builder(context)
+                        .data(AppIconRef(pkg))
+                        .size(96, 96)
+                        .memoryCacheKey("app_icon:$pkg")
+                        .crossfade(false)
+                        .build()
                 }
+                AsyncImage(
+                    model = iconRequest,
+                    contentDescription = item.name,
+                    modifier = Modifier.fillMaxSize().padding(4.dp),
+                    contentScale = ContentScale.Fit
+                )
             }
-            Icon(icon, contentDescription = null, tint = ShikColors.RoyalBlue, modifier = Modifier.size(25.dp))
+            isAudio -> {
+                val coverRequest = remember(item.id, item.uri, item.filePath, item.albumId) {
+                    ImageRequest.Builder(context)
+                        .data(AudioCoverRef(item.uri, item.filePath, item.albumId))
+                        .size(128, 128)
+                        .memoryCacheKey("audio_cover:${item.id}")
+                        .crossfade(false)
+                        .build()
+                }
+                Icon(Icons.Outlined.MusicNote, contentDescription = null, tint = ShikColors.RoyalBlue, modifier = Modifier.size(24.dp))
+                AsyncImage(
+                    model = coverRequest,
+                    contentDescription = item.name,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop
+                )
+            }
+            else -> {
+                val icon = when (item.type) {
+                    ShikContentType.APP -> Icons.Outlined.Apps
+                    ShikContentType.PHOTO -> Icons.Outlined.ImageIcon
+                    ShikContentType.VIDEO -> Icons.Outlined.VideoLibrary
+                    ShikContentType.MUSIC -> Icons.Outlined.MusicNote
+                    ShikContentType.CONTACT -> Icons.Outlined.Contacts
+                    ShikContentType.FILE -> when (item.fileGroup) {
+                        ShikFileGroup.ARCHIVE -> Icons.Outlined.Archive
+                        ShikFileGroup.MUSIC -> Icons.Outlined.MusicNote
+                        ShikFileGroup.DOWNLOAD -> Icons.Outlined.Download
+                        else -> Icons.Outlined.Description
+                    }
+                }
+                Icon(icon, contentDescription = null, tint = ShikColors.RoyalBlue, modifier = Modifier.size(25.dp))
+            }
         }
     }
 }
@@ -868,7 +1295,8 @@ private fun MediaGridTile(
     showDuration: Boolean = false,
     thumbSizePx: Int,
     cachePrefix: String,
-    onToggle: (ShikContentItem) -> Unit
+    onToggle: (ShikContentItem) -> Unit,
+    onLongPress: (ShikContentItem) -> Unit
 ) {
     val context = LocalContext.current
     val thumbRequest = remember(item.id, item.uri, thumbSizePx) {
@@ -888,8 +1316,10 @@ private fun MediaGridTile(
             .aspectRatio(1f)
             .clip(RoundedCornerShape(13.dp))
             .background(Color(0xFFE7EFFA))
-            .border(if (selected) 3.dp else 1.dp, if (selected) ShikColors.RoyalBlue else Color.White, RoundedCornerShape(13.dp))
-            .clickable { onToggle(item) }
+            .combinedClickable(
+                onClick = { onToggle(item) },
+                onLongClick = { onLongPress(item) }
+            )
     ) {
         AsyncImage(
             model = thumbRequest,
@@ -897,6 +1327,13 @@ private fun MediaGridTile(
             modifier = Modifier.fillMaxSize(),
             contentScale = ContentScale.Crop
         )
+        if (selected) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(ShikColors.RoyalBlue.copy(alpha = 0.24f))
+            )
+        }
         if (showDuration) {
             Row(
                 modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
@@ -909,12 +1346,16 @@ private fun MediaGridTile(
             }
         }
         Box(
-            modifier = Modifier.align(Alignment.TopEnd).padding(5.dp).size(23.dp).clip(CircleShape)
+            modifier = Modifier.align(Alignment.TopEnd).padding(5.dp).size(24.dp).clip(CircleShape)
                 .background(if (selected) ShikColors.RoyalBlue else Color.Black.copy(alpha = 0.35f)),
             contentAlignment = Alignment.Center
         ) {
-            if (selected) Icon(Icons.Outlined.CheckCircle, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
-            else Box(Modifier.size(13.dp).border(1.5.dp, Color.White, CircleShape))
+            Icon(
+                imageVector = if (selected) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier.size(18.dp)
+            )
         }
     }
 }
@@ -963,12 +1404,12 @@ private fun SelectionBottomBar(
         Button(
             onClick = onSend,
             enabled = selectedCount > 0,
-            modifier = Modifier.heightIn(min = 48.dp),
+            modifier = Modifier.heightIn(min = 48.dp).testTag("picker_send_button"),
             shape = RoundedCornerShape(15.dp),
             colors = ButtonDefaults.buttonColors(containerColor = ShikColors.RoyalBlue)
         ) {
             Text(
-                if (isAppendMode) shikString("افزودن به صف", "Add to queue")
+                if (isAppendMode) shikString("ارسال الان", "Send now")
                 else shikString("ارسال", "Send"),
                 maxLines = 1
             )
@@ -1007,7 +1448,7 @@ private fun EmptyState(icon: @Composable () -> Unit, title: String, message: Str
 
 @Composable
 private fun LoadingState() {
-    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         CircularProgressIndicator(color = ShikColors.RoyalBlue)
     }
 }

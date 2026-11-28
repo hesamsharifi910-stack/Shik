@@ -52,8 +52,30 @@ object ReceivedDataProcessor {
             name.endsWith(".apk", true) -> "application/vnd.android.package-archive"
             name.endsWith(".zip", true) -> "application/zip"
             name.endsWith(".json", true) -> "application/json"
+            name.endsWith(".pdf", true) -> "application/pdf"
+            name.endsWith(".jpg", true) || name.endsWith(".jpeg", true) -> "image/jpeg"
+            name.endsWith(".png", true) -> "image/png"
+            name.endsWith(".webp", true) -> "image/webp"
+            name.endsWith(".gif", true) -> "image/gif"
+            name.endsWith(".mp4", true) -> "video/mp4"
+            name.endsWith(".mkv", true) -> "video/x-matroska"
+            name.endsWith(".webm", true) -> "video/webm"
+            name.endsWith(".mp3", true) -> "audio/mpeg"
+            name.endsWith(".m4a", true) -> "audio/mp4"
+            name.endsWith(".wav", true) -> "audio/wav"
+            name.endsWith(".flac", true) -> "audio/flac"
+            name.endsWith(".ogg", true) -> "audio/ogg"
+            name.endsWith(".txt", true) -> "text/plain"
             else -> context.contentResolver.getType(uri) ?: "application/octet-stream"
         }
+    }
+
+    fun openExternalFile(context: Context, file: ReceivedFile): Result<Unit> = runCatching {
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(file.contentUri, file.mimeType.ifBlank { "*/*" })
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(Intent.createChooser(intent, file.displayName).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
     fun createPendingDownload(context: Context, displayName: String, mimeType: String): PendingDownload {

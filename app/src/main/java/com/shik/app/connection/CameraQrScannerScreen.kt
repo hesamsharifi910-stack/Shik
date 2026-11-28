@@ -2,17 +2,14 @@
 
 package com.shik.app.connection
 
-import android.Manifest
-import android.content.pm.PackageManager
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -37,10 +34,8 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.FlashlightOff
 import androidx.compose.material.icons.outlined.FlashlightOn
-import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -48,7 +43,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,10 +53,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -93,13 +92,13 @@ fun CameraQrScannerScreen(onCodeScanned: (String) -> Unit, onBack: () -> Unit) {
     val isPersian = shikString("fa", "en") == "fa"
     val latestOnCodeScanned by rememberUpdatedState(onCodeScanned)
 
-    var granted by remember {
-        mutableStateOf(
-            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
-        )
-    }
+    val (prereqState, refreshPrereqs) = rememberConnectionPrerequisites()
+    val prereqsReady = prereqState.allSatisfied(requireCamera = true)
+
     var error by remember { mutableStateOf<String?>(null) }
     var nonShikHint by remember { mutableStateOf(false) }
+    var isCodeClaimed by remember { mutableStateOf(false) }
+    var isCameraActive by remember { mutableStateOf(false) }
     var cameraProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
     var boundCamera by remember { mutableStateOf<Camera?>(null) }
     var torchEnabled by remember { mutableStateOf(false) }
@@ -109,19 +108,6 @@ fun CameraQrScannerScreen(onCodeScanned: (String) -> Unit, onBack: () -> Unit) {
     var analyzerExecutor by remember { mutableStateOf<ExecutorService?>(null) }
     val disposed = remember { AtomicBoolean(false) }
     val claimed = remember { AtomicBoolean(false) }
-
-    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        granted = it
-        if (!it) {
-            error = if (isPersian) "برای اسکن QR باید اجازه دوربین داده شود." else "Camera permission is required to scan QR codes."
-        } else {
-            error = null
-        }
-    }
-
-    LaunchedEffect(Unit) {
-        if (!granted) permission.launch(Manifest.permission.CAMERA)
-    }
 
     DisposableEffect(lifecycleOwner) {
         disposed.set(false)
@@ -137,6 +123,7 @@ fun CameraQrScannerScreen(onCodeScanned: (String) -> Unit, onBack: () -> Unit) {
             previewUseCase = null
             analysisUseCase = null
             analyzerExecutor = null
+            isCameraActive = false
         }
     }
 
@@ -169,7 +156,7 @@ fun CameraQrScannerScreen(onCodeScanned: (String) -> Unit, onBack: () -> Unit) {
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.weight(1f)
             )
-            if (granted && boundCamera?.cameraInfo?.hasFlashUnit() == true) {
+            if (prereqsReady && boundCamera?.cameraInfo?.hasFlashUnit() == true) {
                 IconButton(
                     onClick = {
                         val next = !torchEnabled
@@ -189,7 +176,14 @@ fun CameraQrScannerScreen(onCodeScanned: (String) -> Unit, onBack: () -> Unit) {
 
         Spacer(Modifier.height(10.dp))
 
-        if (granted) {
+        if (!prereqsReady) {
+            ConnectionPrerequisitePrompt(
+                state = prereqState,
+                requireCamera = true,
+                onRefreshState = refreshPrereqs,
+                modifier = Modifier.fillMaxWidth().weight(1f)
+            )
+        } else {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -250,6 +244,7 @@ fun CameraQrScannerScreen(onCodeScanned: (String) -> Unit, onBack: () -> Unit) {
                                                 }?.rawValue
                                                 if (raw != null && claimed.compareAndSet(false, true) && !disposed.get()) {
                                                     nonShikHint = false
+                                                    isCodeClaimed = true
                                                     latestOnCodeScanned(raw)
                                                 } else if (raw == null && sawOtherQr && !disposed.get()) {
                                                     nonShikHint = true
@@ -280,6 +275,7 @@ fun CameraQrScannerScreen(onCodeScanned: (String) -> Unit, onBack: () -> Unit) {
                                 cameraProvider = provider
                                 previewUseCase = preview
                                 analysisUseCase = analysis
+                                isCameraActive = true
                             }.onFailure { failure ->
                                 runCatching { barcodeScanner?.close() }
                                 barcodeScanner = null
@@ -293,7 +289,13 @@ fun CameraQrScannerScreen(onCodeScanned: (String) -> Unit, onBack: () -> Unit) {
                     modifier = Modifier.fillMaxSize()
                 )
 
-                ScannerReticleOverlay(modifier = Modifier.fillMaxSize())
+                ScannerReticleOverlay(
+                    isScanningActive = prereqsReady && isCameraActive && !isCodeClaimed && error == null,
+                    isCodeDetected = isCodeClaimed,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("scanner_reticle_overlay")
+                )
 
                 Column(
                     modifier = Modifier
@@ -329,33 +331,6 @@ fun CameraQrScannerScreen(onCodeScanned: (String) -> Unit, onBack: () -> Unit) {
                     }
                 }
             }
-        } else {
-            Column(
-                modifier = Modifier.fillMaxWidth().weight(1f).padding(24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.CameraAlt,
-                    contentDescription = null,
-                    tint = ShikColors.RoyalBlue,
-                    modifier = Modifier.size(56.dp)
-                )
-                Spacer(Modifier.height(14.dp))
-                Text(
-                    text = shikString("برای اسکن کد QR، دسترسی دوربین لازم است.", "Camera access is required to scan the QR code."),
-                    textAlign = TextAlign.Center,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = ShikColors.TextPrimary
-                )
-                Spacer(Modifier.height(14.dp))
-                Button(
-                    onClick = { permission.launch(Manifest.permission.CAMERA) },
-                    modifier = Modifier.height(48.dp).testTag("allow_camera_button")
-                ) {
-                    Text(shikString("اجازه دسترسی دوربین", "Allow camera access"))
-                }
-            }
         }
 
         error?.let {
@@ -366,65 +341,204 @@ fun CameraQrScannerScreen(onCodeScanned: (String) -> Unit, onBack: () -> Unit) {
 }
 
 @Composable
-private fun ScannerReticleOverlay(modifier: Modifier = Modifier) {
-    val transition = rememberInfiniteTransition(label = "scanner_line")
-    val scanLineFraction by transition.animateFloat(
-        initialValue = 0.08f,
-        targetValue = 0.92f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1900, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "scan_line_y"
+private fun ScannerReticleOverlay(
+    isScanningActive: Boolean,
+    isCodeDetected: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val cycleProgress: Float
+    val pulseAlpha: Float
+    if (isScanningActive) {
+        val transition = rememberInfiniteTransition(label = "scanner_laser_transition")
+        val animatedCycle by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 2f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 2600, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "scanner_laser_cycle"
+        )
+        val animatedPulse by transition.animateFloat(
+            initialValue = 0.72f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 950, easing = LinearEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "scanner_corner_pulse"
+        )
+        cycleProgress = animatedCycle
+        pulseAlpha = animatedPulse
+    } else {
+        cycleProgress = 0.5f
+        pulseAlpha = 0.9f
+    }
+
+    val bracketColor by animateColorAsState(
+        targetValue = when {
+            isCodeDetected -> Color(0xFF34D399)
+            isScanningActive -> ShikColors.Cyan
+            else -> ShikColors.White.copy(alpha = 0.75f)
+        },
+        animationSpec = tween(durationMillis = 220),
+        label = "scanner_bracket_color"
     )
 
     Canvas(modifier = modifier) {
-        val frameSize = minOf(size.width, size.height) * 0.66f
+        val frameSize = minOf(size.width, size.height) * 0.68f
         val left = (size.width - frameSize) / 2f
         val top = (size.height - frameSize) / 2f
         val right = left + frameSize
         val bottom = top + frameSize
-        val scrim = Color.Black.copy(alpha = 0.48f)
+        val frameRadius = 26.dp.toPx()
 
-        // Four outer scrim rectangles around the viewfinder
-        drawRect(scrim, topLeft = Offset.Zero, size = Size(size.width, top))
-        drawRect(scrim, topLeft = Offset(0f, bottom), size = Size(size.width, size.height - bottom))
-        drawRect(scrim, topLeft = Offset(0f, top), size = Size(left, frameSize))
-        drawRect(scrim, topLeft = Offset(right, top), size = Size(size.width - right, frameSize))
+        val windowPath = Path().apply {
+            addRoundRect(
+                RoundRect(
+                    left = left,
+                    top = top,
+                    right = right,
+                    bottom = bottom,
+                    cornerRadius = CornerRadius(frameRadius, frameRadius)
+                )
+            )
+        }
 
-        drawRoundRect(
-            color = Color.White.copy(alpha = 0.32f),
-            topLeft = Offset(left, top),
-            size = Size(frameSize, frameSize),
-            cornerRadius = CornerRadius(24f, 24f),
-            style = Stroke(width = 2.5f)
-        )
+        // Darkened outer viewfinder scrim with smooth rounded cutout
+        clipPath(path = windowPath, clipOp = ClipOp.Difference) {
+            drawRect(color = Color.Black.copy(alpha = 0.52f))
+        }
 
+        // Animated laser sweep clipped neatly inside the rounded scanning frame
+        if (isScanningActive) {
+            val movingDown = cycleProgress <= 1f
+            val linearT = if (movingDown) cycleProgress else (2f - cycleProgress)
+            val easedT = (0.5f - 0.5f * kotlin.math.cos(linearT * Math.PI)).toFloat()
+            val verticalInset = 18.dp.toPx()
+            val travelSpan = (frameSize - verticalInset * 2f).coerceAtLeast(1f)
+            val lineY = top + verticalInset + travelSpan * easedT
+            val trailHeight = 58.dp.toPx()
+            val beamHorizontalInset = 10.dp.toPx()
+            val beamLeft = left + beamHorizontalInset
+            val beamRight = right - beamHorizontalInset
+            val beamWidth = (beamRight - beamLeft).coerceAtLeast(1f)
+
+            clipPath(path = windowPath) {
+                val trailTop = if (movingDown) lineY - trailHeight else lineY
+                val trailColors = if (movingDown) {
+                    listOf(
+                        Color.Transparent,
+                        ShikColors.Cyan.copy(alpha = 0.08f),
+                        ShikColors.Cyan.copy(alpha = 0.28f)
+                    )
+                } else {
+                    listOf(
+                        ShikColors.Cyan.copy(alpha = 0.28f),
+                        ShikColors.Cyan.copy(alpha = 0.08f),
+                        Color.Transparent
+                    )
+                }
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        colors = trailColors,
+                        startY = trailTop,
+                        endY = trailTop + trailHeight
+                    ),
+                    topLeft = Offset(left, trailTop),
+                    size = Size(frameSize, trailHeight)
+                )
+
+                // Soft bloom halo behind the active laser beam
+                val haloHalfHeight = 6.dp.toPx()
+                drawRect(
+                    brush = Brush.horizontalGradient(
+                        colors = listOf(
+                            Color.Transparent,
+                            ShikColors.Cyan.copy(alpha = 0.45f),
+                            ShikColors.Cyan.copy(alpha = 0.55f),
+                            ShikColors.Cyan.copy(alpha = 0.45f),
+                            Color.Transparent
+                        ),
+                        startX = beamLeft,
+                        endX = beamRight
+                    ),
+                    topLeft = Offset(beamLeft, lineY - haloHalfHeight),
+                    size = Size(beamWidth, haloHalfHeight * 2f)
+                )
+
+                // Crisp high-contrast laser beam core
+                drawLine(
+                    brush = Brush.horizontalGradient(
+                        colors = listOf(
+                            Color.Transparent,
+                            ShikColors.Cyan,
+                            ShikColors.White,
+                            ShikColors.Cyan,
+                            Color.Transparent
+                        ),
+                        startX = beamLeft,
+                        endX = beamRight
+                    ),
+                    start = Offset(beamLeft, lineY),
+                    end = Offset(beamRight, lineY),
+                    strokeWidth = 2.5.dp.toPx(),
+                    cap = StrokeCap.Round
+                )
+            }
+        }
+
+        // Rounded glowing corner reticles (without a closed rectangular box)
         val cornerLen = frameSize * 0.14f
-        val stroke = 7f
-        val accent = Color(0xFF48DFFF)
+        val arcDiameter = frameRadius * 2f
+        val cornerStroke = Stroke(width = 3.5.dp.toPx(), cap = StrokeCap.Round)
+        val activeCornerColor = bracketColor.copy(alpha = pulseAlpha)
 
-        // Top-left
-        drawLine(accent, Offset(left, top + cornerLen), Offset(left, top), strokeWidth = stroke, cap = StrokeCap.Round)
-        drawLine(accent, Offset(left, top), Offset(left + cornerLen, top), strokeWidth = stroke, cap = StrokeCap.Round)
-        // Top-right
-        drawLine(accent, Offset(right - cornerLen, top), Offset(right, top), strokeWidth = stroke, cap = StrokeCap.Round)
-        drawLine(accent, Offset(right, top), Offset(right, top + cornerLen), strokeWidth = stroke, cap = StrokeCap.Round)
-        // Bottom-left
-        drawLine(accent, Offset(left, bottom - cornerLen), Offset(left, bottom), strokeWidth = stroke, cap = StrokeCap.Round)
-        drawLine(accent, Offset(left, bottom), Offset(left + cornerLen, bottom), strokeWidth = stroke, cap = StrokeCap.Round)
-        // Bottom-right
-        drawLine(accent, Offset(right - cornerLen, bottom), Offset(right, bottom), strokeWidth = stroke, cap = StrokeCap.Round)
-        drawLine(accent, Offset(right, bottom), Offset(right, bottom - cornerLen), strokeWidth = stroke, cap = StrokeCap.Round)
+        val cornerPath = Path().apply {
+            // Top-left
+            moveTo(left, top + frameRadius + cornerLen)
+            lineTo(left, top + frameRadius)
+            arcTo(
+                rect = androidx.compose.ui.geometry.Rect(left, top, left + arcDiameter, top + arcDiameter),
+                startAngleDegrees = 180f,
+                sweepAngleDegrees = 90f,
+                forceMoveTo = false
+            )
+            lineTo(left + frameRadius + cornerLen, top)
 
-        // Animated scan beam
-        val lineY = top + frameSize * scanLineFraction
-        drawLine(
-            color = accent.copy(alpha = 0.85f),
-            start = Offset(left + 16f, lineY),
-            end = Offset(right - 16f, lineY),
-            strokeWidth = 3.5f,
-            cap = StrokeCap.Round
-        )
+            // Top-right
+            moveTo(right - frameRadius - cornerLen, top)
+            lineTo(right - frameRadius, top)
+            arcTo(
+                rect = androidx.compose.ui.geometry.Rect(right - arcDiameter, top, right, top + arcDiameter),
+                startAngleDegrees = 270f,
+                sweepAngleDegrees = 90f,
+                forceMoveTo = false
+            )
+            lineTo(right, top + frameRadius + cornerLen)
+
+            // Bottom-right
+            moveTo(right, bottom - frameRadius - cornerLen)
+            lineTo(right, bottom - frameRadius)
+            arcTo(
+                rect = androidx.compose.ui.geometry.Rect(right - arcDiameter, bottom - arcDiameter, right, bottom),
+                startAngleDegrees = 0f,
+                sweepAngleDegrees = 90f,
+                forceMoveTo = false
+            )
+            lineTo(right - frameRadius - cornerLen, bottom)
+
+            // Bottom-left
+            moveTo(left + frameRadius + cornerLen, bottom)
+            lineTo(left + frameRadius, bottom)
+            arcTo(
+                rect = androidx.compose.ui.geometry.Rect(left, bottom - arcDiameter, left + arcDiameter, bottom),
+                startAngleDegrees = 90f,
+                sweepAngleDegrees = 90f,
+                forceMoveTo = false
+            )
+            lineTo(left, bottom - frameRadius - cornerLen)
+        }
+        drawPath(path = cornerPath, color = activeCornerColor, style = cornerStroke)
     }
 }

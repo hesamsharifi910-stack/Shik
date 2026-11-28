@@ -5,34 +5,56 @@ import android.util.Base64
 import com.shik.app.connection.QrReplayGuard
 import com.shik.app.content.PendingSelectionStore
 import com.shik.app.profile.ProfilePhotoStorage
-import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.EOFException
 import java.io.IOException
+import java.io.OutputStream
 import java.net.BindException
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.security.SecureRandom
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
+import org.json.JSONObject
 
 /**
- * Length-framed, authenticated TCP transfer protocol (v4).
- * Supports encrypted peer profile exchange, per-item live progress, mid-transfer queue
- * appending, and individual item cancellation/abort without corrupting published files.
+ * Length-framed, authenticated, full-duplex persistent TCP transfer protocol (v5 - SHIKXFR5).
+ * Once authenticated, both devices enter the same symmetric connection session and can send
+ * and receive files in either direction without re-scanning QR codes or re-entering passwords,
+ * until either side cancels the connection, exits the app, or turns off Wi-Fi.
  */
 class SocketTransferEngine(private val context: Context) {
     @Volatile private var activeSocket: Socket? = null
     @Volatile private var listeningSocket: ServerSocket? = null
+    @Volatile private var activeOutput: DataOutputStream? = null
+    private val outputWriteLock = Any()
     private val cancelled = AtomicBoolean(false)
-    @Volatile private var lastProgressUpdateNanos: Long = 0L
+    @Volatile private var lastSendProgressNanos: Long = 0L
+    @Volatile private var lastRecvProgressNanos: Long = 0L
+
+    private class IncomingTransferState(
+        val itemId: String,
+        val name: String,
+        val mimeType: String,
+        val wireType: String,
+        val announcedSize: Long,
+        val pending: ReceivedDataProcessor.PendingDownload,
+        val outputStream: OutputStream,
+        val startedAtNanos: Long,
+        var writtenPlain: Long = 0L,
+        var chunkIndex: Int = 0
+    )
 
     fun serve(
         bindAddress: String,
@@ -44,7 +66,8 @@ class SocketTransferEngine(private val context: Context) {
         localPhotoUri: String?
     ) {
         cancelled.set(false)
-        lastProgressUpdateNanos = 0L
+        lastSendProgressNanos = 0L
+        lastRecvProgressNanos = 0L
         val nonce = try {
             Base64.decode(nonceBase64, Base64.NO_WRAP).also { require(it.size == NONCE_BYTES) }
         } catch (error: Throwable) {
@@ -77,7 +100,7 @@ class SocketTransferEngine(private val context: Context) {
                 peerName = localName.ifBlank { "Shik" },
                 listeningPort = boundPort,
                 listeningNonce = nonceBase64,
-                message = "Waiting for sender to connect…"
+                message = "Waiting for peer to connect…"
             )
             var authenticated = false
             var attempts = 0
@@ -98,17 +121,23 @@ class SocketTransferEngine(private val context: Context) {
                     activeSocket = null
                 } else {
                     authenticated = true
+                    runCatching { server.close() }
+                    listeningSocket = null
+                    SenderTransferQueue.initSession(nonceBase64, emptyList())
                     try {
-                        socket.soTimeout = SOCKET_TIMEOUT_MS
-                        receiveFiles(
+                        socket.soTimeout = SOCKET_READ_TIMEOUT_MS
+                        runPersistentFullDuplexSession(
                             socket = socket,
                             sessionKey = sessionKey,
                             nonce = nonce,
+                            isHost = true,
                             localName = localName,
                             localAvatarId = localAvatarId,
-                            localPhotoUri = localPhotoUri
+                            localPhotoUri = localPhotoUri,
+                            fallbackPeerName = "Shik"
                         )
                     } finally {
+                        SenderTransferQueue.closeAndCleanup()
                         sessionKey.fill(0)
                         runCatching { socket.close() }
                         activeSocket = null
@@ -116,7 +145,7 @@ class SocketTransferEngine(private val context: Context) {
                 }
             }
             if (!authenticated && !cancelled.get()) {
-                throw IOException("No authenticated Shik sender connected before the QR expired.")
+                throw IOException("No authenticated Shik peer connected before the QR expired.")
             }
         } finally {
             ReceiverSessionRegistry.clearIfMatches(nonceBase64)
@@ -139,43 +168,48 @@ class SocketTransferEngine(private val context: Context) {
         senderPhotoUri: String?
     ) {
         cancelled.set(false)
-        lastProgressUpdateNanos = 0L
+        lastSendProgressNanos = 0L
+        lastRecvProgressNanos = 0L
         require(port in 1..65535)
         require(sessionKey.size == 32)
-        require(System.currentTimeMillis() <= expiresAtMillis) { "The QR session expired before transfer started." }
+        require(System.currentTimeMillis() <= expiresAtMillis) { "The QR session expired before connection started." }
         val selected = PendingSelectionStore.peek()
-        require(selected.isNotEmpty()) { "No selected content remains in the transfer queue." }
 
         TransferProgressStore.begin(
             role = TransferRole.SENDER,
             peerName = peerName,
             status = TransferStatus.PREPARING,
-            message = "Preparing selected content…",
+            message = if (selected.isNotEmpty()) "Preparing selected content…" else "Connecting to peer…",
             peerProfile = PeerProfileInfo(name = peerName.ifBlank { "Shik" }, presetAvatarId = peerAvatarId)
         )
 
-        val initialSources = try {
-            TransferSourceFactory.prepare(context, selected)
-        } catch (error: Throwable) {
-            sessionKey.fill(0)
-            throw error
+        val initialSources = if (selected.isNotEmpty()) {
+            try {
+                TransferSourceFactory.prepare(context, selected)
+            } catch (error: Throwable) {
+                sessionKey.fill(0)
+                throw error
+            }
+        } else {
+            emptyList()
         }
 
         val initialItems = SenderTransferQueue.initSession(nonceBase64, initialSources)
-        TransferProgressStore.setItems(initialItems)
+        if (initialItems.isNotEmpty()) {
+            TransferProgressStore.setItems(initialItems)
+        }
 
         var nonce: ByteArray? = null
         try {
             val sessionNonce = Base64.decode(nonceBase64, Base64.NO_WRAP)
             nonce = sessionNonce
             require(sessionNonce.size == NONCE_BYTES)
-            check(!cancelled.get()) { "Transfer cancelled during preparation." }
-            require(SenderTransferQueue.activeItemCount() in 1..MAX_ITEMS) { "Invalid transfer item count." }
+            check(!cancelled.get()) { "Connection cancelled during preparation." }
             val totalBytes = SenderTransferQueue.currentTotalBytes()
             require(totalBytes <= MAX_TOTAL_BYTES) { "The selected content exceeds Shik's 32 GB transfer limit." }
 
             TransferProgressStore.update {
-                it.copy(status = TransferStatus.CONNECTING, message = "Connecting to receiver…")
+                it.copy(status = TransferStatus.CONNECTING, message = "Connecting to peer…")
             }
 
             val socket = Socket()
@@ -183,21 +217,23 @@ class SocketTransferEngine(private val context: Context) {
             try {
                 socket.tcpNoDelay = true
                 socket.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
-                socket.soTimeout = SOCKET_TIMEOUT_MS
+                socket.soTimeout = HANDSHAKE_TIMEOUT_MS
                 authenticateSender(socket, sessionNonce, sessionKey)
                 require(System.currentTimeMillis() <= expiresAtMillis) { "The QR session expired during authentication." }
                 if (!QrReplayGuard.consume(nonceBase64)) throw SecurityException("This QR session has already been used.")
+                PendingSelectionStore.clear()
 
-                sendFiles(
+                socket.soTimeout = SOCKET_READ_TIMEOUT_MS
+                runPersistentFullDuplexSession(
                     socket = socket,
                     sessionKey = sessionKey,
                     nonce = sessionNonce,
-                    fallbackPeerName = peerName,
-                    senderName = senderName,
-                    senderAvatarId = senderAvatarId,
-                    senderPhotoUri = senderPhotoUri
+                    isHost = false,
+                    localName = senderName,
+                    localAvatarId = senderAvatarId,
+                    localPhotoUri = senderPhotoUri,
+                    fallbackPeerName = peerName
                 )
-                PendingSelectionStore.clear()
             } finally {
                 runCatching { socket.close() }
                 activeSocket = null
@@ -211,10 +247,26 @@ class SocketTransferEngine(private val context: Context) {
 
     fun isCancelled(): Boolean = cancelled.get()
 
-    fun cancel() {
-        cancelled.set(true)
+    fun disconnectGracefully() {
+        if (cancelled.compareAndSet(false, true)) {
+            val out = activeOutput
+            if (out != null) {
+                runCatching {
+                    synchronized(outputWriteLock) {
+                        out.writeByte(FRAME_DISCONNECT)
+                        out.writeInt(END_MARKER)
+                        out.flush()
+                    }
+                }
+            }
+        }
+        SenderTransferQueue.closeAndCleanup()
         runCatching { activeSocket?.close() }
         runCatching { listeningSocket?.close() }
+    }
+
+    fun cancel() {
+        disconnectGracefully()
     }
 
     private fun authenticateReceiver(socket: Socket, nonce: ByteArray): ByteArray? {
@@ -253,7 +305,9 @@ class SocketTransferEngine(private val context: Context) {
         output.write(serverProof)
         output.flush()
         serverProof.fill(0)
-        TransferProgressStore.update { it.copy(status = TransferStatus.AUTHENTICATING, message = "Authenticated Shik sender. Exchanging profiles…") }
+        TransferProgressStore.update {
+            it.copy(status = TransferStatus.AUTHENTICATING, message = "Authenticated Shik peer. Exchanging profiles…")
+        }
         return sessionKey
     }
 
@@ -263,12 +317,12 @@ class SocketTransferEngine(private val context: Context) {
         val magic = ByteArray(MAGIC.size)
         input.readFully(magic)
         require(magic.contentEquals(MAGIC) && input.readInt() == PROTOCOL_VERSION) {
-            "Receiver uses an incompatible Shik transfer protocol."
+            "Peer uses an incompatible Shik transfer protocol."
         }
         val receiverNonce = ByteArray(NONCE_BYTES)
         input.readFully(receiverNonce)
         require(TransferSessionCrypto.constantTimeEquals(nonce, receiverNonce)) {
-            "Receiver challenge belongs to a different QR session."
+            "Peer challenge belongs to a different QR session."
         }
         val challenge = ByteArray(TransferSessionCrypto.CHALLENGE_BYTES)
         input.readFully(challenge)
@@ -283,7 +337,7 @@ class SocketTransferEngine(private val context: Context) {
         val accepted = input.readUnsignedByte()
         if (accepted != 1) {
             challenge.fill(0)
-            throw SecurityException("Receiver rejected the QR session. Generate a new QR code.")
+            throw SecurityException("Peer rejected the QR session. Generate a new QR code.")
         }
         val serverProof = ByteArray(PROOF_BYTES)
         input.readFully(serverProof)
@@ -292,170 +346,25 @@ class SocketTransferEngine(private val context: Context) {
         expected.fill(0)
         serverProof.fill(0)
         challenge.fill(0)
-        if (!valid) throw SecurityException("Receiver authentication failed.")
+        if (!valid) throw SecurityException("Peer authentication failed.")
     }
 
-    private fun sendFiles(
+    private fun runPersistentFullDuplexSession(
         socket: Socket,
         sessionKey: ByteArray,
         nonce: ByteArray,
-        fallbackPeerName: String,
-        senderName: String,
-        senderAvatarId: String,
-        senderPhotoUri: String?
+        isHost: Boolean,
+        localName: String,
+        localAvatarId: String,
+        localPhotoUri: String?,
+        fallbackPeerName: String
     ) {
-        val output = DataOutputStream(BufferedOutputStream(socket.getOutputStream(), BUFFER_SIZE))
         val input = DataInputStream(BufferedInputStream(socket.getInputStream(), BUFFER_SIZE))
+        val output = DataOutputStream(BufferedOutputStream(socket.getOutputStream(), BUFFER_SIZE))
+        activeOutput = output
 
         TransferProgressStore.update {
             it.copy(status = TransferStatus.AUTHENTICATING, message = "Exchanging verified profiles…")
-        }
-
-        // Exchange encrypted peer profile thumbnails.
-        val localProfileJson = buildProfileJson(
-            name = senderName.ifBlank { "Shik sender" },
-            avatarId = senderAvatarId,
-            photoBytes = ProfilePhotoStorage.encodePeerThumbnail(context, senderPhotoUri)
-        )
-        writeEncryptedJsonFrame(output, sessionKey, profileAad(nonce, "SENDER"), localProfileJson)
-        output.flush()
-
-        val receiverProfileJson = readEncryptedJsonFrame(input, sessionKey, profileAad(nonce, "RECEIVER"), MAX_PROFILE_FRAME_BYTES)
-        val receiverProfile = parseProfileJson(receiverProfileJson, fallbackPeerName.ifBlank { "Shik" })
-        TransferProgressStore.setPeerProfile(receiverProfile)
-
-        var overallBytes = 0L
-        var itemIndex = 0
-        var completedCount = 0
-        val startedAt = System.nanoTime()
-
-        while (true) {
-            check(!cancelled.get()) { "Transfer cancelled." }
-            val entry = SenderTransferQueue.pollNextQueuedOrClose() ?: break
-            if (entry.cancelRequested.get()) {
-                SenderTransferQueue.markCancelledAfterAbort(entry)
-                TransferProgressStore.markItemCancelled(entry.id)
-                continue
-            }
-
-            val source = entry.prepared
-            val itemJson = JSONObject().apply {
-                put("index", itemIndex)
-                put("id", entry.id)
-                put("name", source.name)
-                put("mimeType", source.mimeType)
-                put("wireType", source.wireType)
-                put("sizeBytes", source.sizeBytes)
-            }
-            output.writeByte(FRAME_ITEM_START)
-            writeEncryptedJsonFrame(output, sessionKey, itemAad(nonce, itemIndex), itemJson)
-            output.flush()
-            if (input.readUnsignedByte() != 1) {
-                throw IOException("Receiver rejected ${source.name}.")
-            }
-
-            TransferProgressStore.markItemTransferring(entry.id, source.name)
-            TransferProgressStore.update { it.copy(message = "Sending ${source.name}") }
-
-            var fileBytes = 0L
-            var chunkIndex = 0
-            var itemAborted = false
-
-            source.openStream().use { stream ->
-                val buffer = ByteArray(BUFFER_SIZE)
-                try {
-                    while (true) {
-                        check(!cancelled.get()) { "Transfer cancelled." }
-                        if (entry.cancelRequested.get()) {
-                            itemAborted = true
-                            break
-                        }
-                        val count = stream.read(buffer)
-                        if (count < 0) break
-                        if (count == 0) continue
-                        fileBytes += count
-                        require(fileBytes <= source.sizeBytes) { "The content length changed while sending ${source.name}." }
-                        val encryptedChunk = TransferChunkCrypto.encrypt(
-                            sessionKey = sessionKey,
-                            nonce = nonce,
-                            fileIndex = itemIndex,
-                            fileName = source.name,
-                            fileSize = source.sizeBytes,
-                            chunkIndex = chunkIndex,
-                            plain = buffer,
-                            offset = 0,
-                            length = count
-                        )
-                        output.writeByte(FRAME_ITEM_CHUNK)
-                        output.writeInt(count)
-                        output.write(encryptedChunk.iv)
-                        output.writeInt(encryptedChunk.ciphertextAndTag.size)
-                        output.write(encryptedChunk.ciphertextAndTag)
-                        encryptedChunk.iv.fill(0)
-                        encryptedChunk.ciphertextAndTag.fill(0)
-                        chunkIndex++
-                        overallBytes += count
-                        updateProgress(
-                            itemId = entry.id,
-                            itemTransferred = fileBytes,
-                            overallTransferred = overallBytes,
-                            fileName = source.name,
-                            startedAt = startedAt
-                        )
-                    }
-                    if (!itemAborted) {
-                        require(fileBytes == source.sizeBytes) { "The content length changed while sending ${source.name}." }
-                    }
-                } finally {
-                    buffer.fill(0)
-                }
-            }
-
-            if (itemAborted) {
-                output.writeByte(FRAME_ITEM_ABORT)
-                output.flush()
-                if (input.readUnsignedByte() != 1) {
-                    throw IOException("Receiver failed to abort ${source.name}.")
-                }
-                overallBytes = (overallBytes - fileBytes).coerceAtLeast(0L)
-                SenderTransferQueue.markCancelledAfterAbort(entry)
-                TransferProgressStore.markItemCancelled(entry.id)
-            } else {
-                output.writeByte(FRAME_ITEM_EOF)
-                output.flush()
-                if (input.readUnsignedByte() != 1) {
-                    throw IOException("Receiver could not save ${source.name}.")
-                }
-                SenderTransferQueue.markCompleted(entry)
-                TransferProgressStore.markItemCompleted(entry.id)
-                completedCount++
-            }
-            itemIndex++
-        }
-
-        output.writeByte(FRAME_SESSION_END)
-        output.writeInt(END_MARKER)
-        output.flush()
-        if (input.readUnsignedByte() != 1) throw IOException("Receiver did not confirm the completed transfer.")
-        TransferProgressStore.complete("All $completedCount item(s) were sent to ${receiverProfile.name}.")
-    }
-
-    private fun receiveFiles(
-        socket: Socket,
-        sessionKey: ByteArray,
-        nonce: ByteArray,
-        localName: String,
-        localAvatarId: String,
-        localPhotoUri: String?
-    ) {
-        val input = DataInputStream(BufferedInputStream(socket.getInputStream(), BUFFER_SIZE))
-        val output = DataOutputStream(BufferedOutputStream(socket.getOutputStream(), BUFFER_SIZE))
-
-        val senderProfileJson = readEncryptedJsonFrame(input, sessionKey, profileAad(nonce, "SENDER"), MAX_PROFILE_FRAME_BYTES)
-        val senderProfile = parseProfileJson(senderProfileJson, "Shik sender")
-        TransferProgressStore.setPeerProfile(senderProfile)
-        TransferProgressStore.update {
-            it.copy(status = TransferStatus.AUTHENTICATING, message = "Connected to ${senderProfile.name}")
         }
 
         val localProfileJson = buildProfileJson(
@@ -463,179 +372,456 @@ class SocketTransferEngine(private val context: Context) {
             avatarId = localAvatarId,
             photoBytes = ProfilePhotoStorage.encodePeerThumbnail(context, localPhotoUri)
         )
-        writeEncryptedJsonFrame(output, sessionKey, profileAad(nonce, "RECEIVER"), localProfileJson)
-        output.flush()
 
-        val received = ArrayList<ReceivedFile>()
-        var expectedIndex = 0
-        var cumulativeBytes = 0L
-        var overallBytes = 0L
-        val startedAt = System.nanoTime()
-
-        while (true) {
-            check(!cancelled.get()) { "Transfer cancelled." }
-            val frameType = input.readUnsignedByte()
-            if (frameType == FRAME_SESSION_END) {
-                require(input.readInt() == END_MARKER) { "The sender did not finish the transfer cleanly." }
-                output.writeByte(1)
-                output.flush()
-                break
-            }
-            require(frameType == FRAME_ITEM_START) { "Unexpected transfer frame type: $frameType" }
-            require(expectedIndex < MAX_ITEMS) { "Transfer exceeds maximum item limit." }
-
-            val itemJson = readEncryptedJsonFrame(input, sessionKey, itemAad(nonce, expectedIndex), MAX_ITEM_HEADER_BYTES)
-            require(itemJson.getInt("index") == expectedIndex) { "Transfer item order mismatch." }
-            val itemId = itemJson.optString("id").take(64).ifBlank { "item_$expectedIndex" }
-            val name = sanitizeIncomingName(itemJson.getString("name"))
-            val mimeType = itemJson.optString("mimeType", "application/octet-stream").take(128)
-            val wireType = itemJson.getString("wireType")
-            require(wireType in ALLOWED_WIRE_TYPES) { "Unsupported transfer item type." }
-            val announcedSize = itemJson.getLong("sizeBytes")
-            require(announcedSize in 0..MAX_ITEM_BYTES) { "File size exceeds Shik's transfer limit." }
-            cumulativeBytes += announcedSize
-            require(cumulativeBytes <= MAX_TOTAL_BYTES) { "The transfer exceeds Shik's 32 GB limit." }
-
-            val pending = ReceivedDataProcessor.createPendingDownload(context, name, mimeType)
-            TransferProgressStore.upsertIncomingItem(
-                TransferItemProgress(
-                    id = itemId,
-                    name = name,
-                    wireType = wireType,
-                    totalBytes = announcedSize,
-                    transferredBytes = 0L,
-                    status = TransferItemStatus.TRANSFERRING
-                )
-            )
-            TransferProgressStore.update {
-                it.copy(
-                    status = TransferStatus.TRANSFERRING,
-                    currentFileName = name,
-                    message = "Receiving $name"
-                )
-            }
-            output.writeByte(1)
+        val peerProfile: PeerProfileInfo = if (isHost) {
+            val clientProfileJson = readEncryptedJsonFrame(input, sessionKey, profileAad(nonce, "CLIENT"), MAX_PROFILE_FRAME_BYTES)
+            writeEncryptedJsonFrame(output, sessionKey, profileAad(nonce, "HOST"), localProfileJson)
             output.flush()
-
-            var writtenPlain = 0L
-            try {
-                var itemAborted = false
-                pending.outputStream().use { outputStream ->
-                    var chunkIndex = 0
-                    while (true) {
-                        check(!cancelled.get()) { "Transfer cancelled." }
-                        val innerType = try {
-                            input.readUnsignedByte()
-                        } catch (e: EOFException) {
-                            throw EOFException("The sender disconnected during $name.")
-                        }
-                        when (innerType) {
-                            FRAME_ITEM_EOF -> break
-                            FRAME_ITEM_ABORT -> {
-                                itemAborted = true
-                                break
-                            }
-                            FRAME_ITEM_CHUNK -> {
-                                val plainCount = input.readInt()
-                                require(plainCount in 1..BUFFER_SIZE && writtenPlain + plainCount <= announcedSize) {
-                                    "Invalid encrypted chunk size."
-                                }
-                                val iv = ByteArray(GCM_IV_BYTES)
-                                input.readFully(iv)
-                                val encryptedLength = input.readInt()
-                                require(encryptedLength == plainCount + GCM_TAG_BYTES.toInt()) {
-                                    "Encrypted chunk length is invalid."
-                                }
-                                val encryptedChunk = ByteArray(encryptedLength)
-                                input.readFully(encryptedChunk)
-                                val plainChunk = try {
-                                    TransferChunkCrypto.decrypt(
-                                        sessionKey = sessionKey,
-                                        nonce = nonce,
-                                        fileIndex = expectedIndex,
-                                        fileName = name,
-                                        fileSize = announcedSize,
-                                        chunkIndex = chunkIndex,
-                                        plainLength = plainCount,
-                                        iv = iv,
-                                        ciphertextAndTag = encryptedChunk
-                                    )
-                                } finally {
-                                    iv.fill(0)
-                                    encryptedChunk.fill(0)
-                                }
-                                try {
-                                    outputStream.write(plainChunk)
-                                    writtenPlain += plainChunk.size
-                                    overallBytes += plainChunk.size
-                                } finally {
-                                    plainChunk.fill(0)
-                                }
-                                chunkIndex++
-                                updateProgress(
-                                    itemId = itemId,
-                                    itemTransferred = writtenPlain,
-                                    overallTransferred = overallBytes,
-                                    fileName = name,
-                                    startedAt = startedAt
-                                )
-                            }
-                            else -> throw IOException("Unexpected inner frame type: $innerType")
-                        }
-                    }
-                    if (!itemAborted) {
-                        require(writtenPlain == announcedSize) { "Decrypted file size does not match metadata." }
-                    }
-                }
-                if (itemAborted) {
-                    pending.abort()
-                    overallBytes = (overallBytes - writtenPlain).coerceAtLeast(0L)
-                    cumulativeBytes = (cumulativeBytes - announcedSize).coerceAtLeast(0L)
-                    TransferProgressStore.markItemCancelled(itemId)
-                    output.writeByte(1)
-                    output.flush()
-                } else {
-                    val published = pending.publish(wireType, announcedSize)
-                    val finalFile = if (published.wireType == "CONTACT_VCF" || published.wireType == "CONTACT_JSON") {
-                        ReceivedDataProcessor.importContactsIfPermitted(context, published)
-                    } else published
-                    received += finalFile
-                    TransferProgressStore.markItemCompleted(itemId, finalFile)
-                    output.writeByte(1)
-                    output.flush()
-                }
-            } catch (error: Throwable) {
-                pending.abort()
-                runCatching { output.writeByte(0); output.flush() }
-                throw error
-            }
-            expectedIndex++
+            parseProfileJson(clientProfileJson, fallbackPeerName.ifBlank { "Shik" })
+        } else {
+            writeEncryptedJsonFrame(output, sessionKey, profileAad(nonce, "CLIENT"), localProfileJson)
+            output.flush()
+            val hostProfileJson = readEncryptedJsonFrame(input, sessionKey, profileAad(nonce, "HOST"), MAX_PROFILE_FRAME_BYTES)
+            parseProfileJson(hostProfileJson, fallbackPeerName.ifBlank { "Shik" })
         }
 
-        TransferProgressStore.update { it.copy(status = TransferStatus.PROCESSING, message = "Finalizing received content…") }
-        TransferProgressStore.complete("Received ${received.size} item(s) from ${senderProfile.name}.", received)
+        TransferProgressStore.connected(peerProfile, "Connected to ${peerProfile.name}")
+
+        val sessionEnded = AtomicBoolean(false)
+        val peerDisconnected = AtomicBoolean(false)
+        val asyncFailure = AtomicReference<Throwable?>(null)
+        val pendingReadyAcks = ConcurrentHashMap<Int, CompletableFuture<Boolean>>()
+        val pendingDoneAcks = ConcurrentHashMap<Int, CompletableFuture<Boolean>>()
+        val incomingStreams = HashMap<Int, IncomingTransferState>()
+
+        val keepAliveThread = Thread({
+            while (!cancelled.get() && !sessionEnded.get()) {
+                try {
+                    Thread.sleep(KEEPALIVE_INTERVAL_MS)
+                } catch (_: InterruptedException) {
+                    break
+                }
+                if (cancelled.get() || sessionEnded.get()) break
+                runCatching {
+                    synchronized(outputWriteLock) {
+                        if (!cancelled.get() && !sessionEnded.get()) {
+                            output.writeByte(FRAME_KEEPALIVE)
+                            output.flush()
+                        }
+                    }
+                }
+            }
+        }, "Shik-KeepAlive").apply {
+            isDaemon = true
+            start()
+        }
+
+        val senderThread = Thread({
+            var localSeq = 0
+            try {
+                while (!cancelled.get() && !sessionEnded.get()) {
+                    val entry = SenderTransferQueue.awaitNextQueued { cancelled.get() || sessionEnded.get() } ?: break
+                    if (entry.cancelRequested.get()) {
+                        SenderTransferQueue.markCancelledAfterAbort(entry)
+                        TransferProgressStore.markItemCancelled(entry.id)
+                        TransferProgressStore.refreshIdleState()
+                        continue
+                    }
+
+                    val wireSeq = (localSeq shl 1) or (if (isHost) 0 else 1)
+                    localSeq++
+
+                    val source = entry.prepared
+                    val itemJson = JSONObject().apply {
+                        put("index", wireSeq)
+                        put("id", entry.id)
+                        put("name", source.name)
+                        put("mimeType", source.mimeType)
+                        put("wireType", source.wireType)
+                        put("sizeBytes", source.sizeBytes)
+                    }
+
+                    val readyFuture = CompletableFuture<Boolean>()
+                    val doneFuture = CompletableFuture<Boolean>()
+                    pendingReadyAcks[wireSeq] = readyFuture
+                    pendingDoneAcks[wireSeq] = doneFuture
+
+                    synchronized(outputWriteLock) {
+                        output.writeByte(FRAME_ITEM_START)
+                        output.writeInt(wireSeq)
+                        writeEncryptedJsonFrame(output, sessionKey, itemAad(nonce, wireSeq), itemJson)
+                        output.flush()
+                    }
+
+                    val accepted = readyFuture.get(ACK_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    if (!accepted) {
+                        pendingDoneAcks.remove(wireSeq)
+                        throw IOException("Peer rejected ${source.name}.")
+                    }
+
+                    TransferProgressStore.markItemTransferring(entry.id, source.name)
+                    TransferProgressStore.update { it.copy(message = "Sending ${source.name}") }
+
+                    var fileBytes = 0L
+                    var chunkIndex = 0
+                    var itemAborted = false
+                    val itemStartedAt = System.nanoTime()
+
+                    source.openStream().use { stream ->
+                        val buffer = ByteArray(BUFFER_SIZE)
+                        try {
+                            while (!cancelled.get() && !sessionEnded.get()) {
+                                if (entry.cancelRequested.get()) {
+                                    itemAborted = true
+                                    break
+                                }
+                                val count = stream.read(buffer)
+                                if (count < 0) break
+                                if (count == 0) continue
+                                fileBytes += count
+                                require(fileBytes <= source.sizeBytes) { "The content length changed while sending ${source.name}." }
+                                val encryptedChunk = TransferChunkCrypto.encrypt(
+                                    sessionKey = sessionKey,
+                                    nonce = nonce,
+                                    fileIndex = wireSeq,
+                                    fileName = source.name,
+                                    fileSize = source.sizeBytes,
+                                    chunkIndex = chunkIndex,
+                                    plain = buffer,
+                                    offset = 0,
+                                    length = count
+                                )
+                                synchronized(outputWriteLock) {
+                                    output.writeByte(FRAME_ITEM_CHUNK)
+                                    output.writeInt(wireSeq)
+                                    output.writeInt(count)
+                                    output.write(encryptedChunk.iv)
+                                    output.writeInt(encryptedChunk.ciphertextAndTag.size)
+                                    output.write(encryptedChunk.ciphertextAndTag)
+                                    if (chunkIndex % 4 == 3) {
+                                        output.flush()
+                                    }
+                                }
+                                encryptedChunk.iv.fill(0)
+                                encryptedChunk.ciphertextAndTag.fill(0)
+                                chunkIndex++
+                                updateSendProgress(
+                                    itemId = entry.id,
+                                    itemTransferred = fileBytes,
+                                    itemTotal = source.sizeBytes,
+                                    fileName = source.name,
+                                    startedAtNanos = itemStartedAt
+                                )
+                            }
+                            if (!itemAborted && !cancelled.get() && !sessionEnded.get()) {
+                                require(fileBytes == source.sizeBytes) { "The content length changed while sending ${source.name}." }
+                            }
+                        } finally {
+                            buffer.fill(0)
+                        }
+                    }
+
+                    if (cancelled.get() || sessionEnded.get()) {
+                        pendingDoneAcks.remove(wireSeq)
+                        break
+                    }
+
+                    if (itemAborted) {
+                        synchronized(outputWriteLock) {
+                            output.writeByte(FRAME_ITEM_ABORT)
+                            output.writeInt(wireSeq)
+                            output.flush()
+                        }
+                        val abortedOk = doneFuture.get(ACK_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                        if (!abortedOk) throw IOException("Peer failed to abort ${source.name}.")
+                        SenderTransferQueue.markCancelledAfterAbort(entry)
+                        TransferProgressStore.markItemCancelled(entry.id)
+                    } else {
+                        synchronized(outputWriteLock) {
+                            output.writeByte(FRAME_ITEM_EOF)
+                            output.writeInt(wireSeq)
+                            output.flush()
+                        }
+                        val savedOk = doneFuture.get(ACK_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                        if (!savedOk) throw IOException("Peer could not save ${source.name}.")
+                        SenderTransferQueue.markCompleted(entry)
+                        TransferProgressStore.markItemCompleted(entry.id)
+                    }
+
+                    if (!SenderTransferQueue.hasPendingOutgoing()) {
+                        TransferProgressStore.refreshIdleState()
+                    }
+                }
+            } catch (error: Throwable) {
+                if (!cancelled.get() && !sessionEnded.get()) {
+                    asyncFailure.compareAndSet(null, error)
+                    sessionEnded.set(true)
+                    runCatching { socket.close() }
+                }
+            } finally {
+                pendingReadyAcks.values.forEach { it.complete(false) }
+                pendingDoneAcks.values.forEach { it.complete(false) }
+            }
+        }, "Shik-SendLoop").apply {
+            isDaemon = true
+            start()
+        }
+
+        try {
+            val expectedPeerParity = if (isHost) 1 else 0
+            var cumulativeIncomingBytes = 0L
+
+            while (!cancelled.get() && !sessionEnded.get()) {
+                val frameType = try {
+                    input.readUnsignedByte()
+                } catch (_: EOFException) {
+                    break
+                }
+                when (frameType) {
+                    FRAME_KEEPALIVE -> {
+                        // Heartbeat keeps persistent tunnel healthy without closing idle sessions.
+                    }
+                    FRAME_DISCONNECT -> {
+                        require(input.readInt() == END_MARKER) { "Malformed disconnect marker." }
+                        peerDisconnected.set(true)
+                        sessionEnded.set(true)
+                        break
+                    }
+                    FRAME_ITEM_READY -> {
+                        val wireSeq = input.readInt()
+                        val accepted = input.readUnsignedByte() == 1
+                        pendingReadyAcks.remove(wireSeq)?.complete(accepted)
+                    }
+                    FRAME_ITEM_DONE_ACK -> {
+                        val wireSeq = input.readInt()
+                        val ok = input.readUnsignedByte() == 1
+                        pendingDoneAcks.remove(wireSeq)?.complete(ok)
+                    }
+                    FRAME_ITEM_START -> {
+                        val wireSeq = input.readInt()
+                        require(wireSeq >= 0 && (wireSeq and 1) == expectedPeerParity) {
+                            "Peer sent an invalid item sequence parity."
+                        }
+                        require(!incomingStreams.containsKey(wireSeq)) {
+                            "Duplicate active transfer stream $wireSeq."
+                        }
+                        val itemJson = readEncryptedJsonFrame(input, sessionKey, itemAad(nonce, wireSeq), MAX_ITEM_HEADER_BYTES)
+                        require(itemJson.getInt("index") == wireSeq) { "Transfer item sequence mismatch." }
+                        val itemId = "in_${wireSeq}_" + itemJson.optString("id").take(48).ifBlank { "item" }
+                        val name = sanitizeIncomingName(itemJson.getString("name"))
+                        val mimeType = itemJson.optString("mimeType", "application/octet-stream").take(128)
+                        val wireType = itemJson.getString("wireType")
+                        require(wireType in ALLOWED_WIRE_TYPES) { "Unsupported transfer item type." }
+                        val announcedSize = itemJson.getLong("sizeBytes")
+                        require(announcedSize in 0..MAX_ITEM_BYTES) { "File size exceeds Shik's transfer limit." }
+                        cumulativeIncomingBytes += announcedSize
+                        require(cumulativeIncomingBytes <= MAX_TOTAL_BYTES) { "Transfer exceeds Shik's 32 GB session limit." }
+
+                        val pending = ReceivedDataProcessor.createPendingDownload(context, name, mimeType)
+                        val outStream = try {
+                            pending.outputStream()
+                        } catch (e: Throwable) {
+                            pending.abort()
+                            synchronized(outputWriteLock) {
+                                output.writeByte(FRAME_ITEM_READY)
+                                output.writeInt(wireSeq)
+                                output.writeByte(0)
+                                output.flush()
+                            }
+                            throw e
+                        }
+
+                        incomingStreams[wireSeq] = IncomingTransferState(
+                            itemId = itemId,
+                            name = name,
+                            mimeType = mimeType,
+                            wireType = wireType,
+                            announcedSize = announcedSize,
+                            pending = pending,
+                            outputStream = outStream,
+                            startedAtNanos = System.nanoTime()
+                        )
+                        TransferProgressStore.upsertIncomingItem(
+                            TransferItemProgress(
+                                id = itemId,
+                                name = name,
+                                wireType = wireType,
+                                totalBytes = announcedSize,
+                                transferredBytes = 0L,
+                                status = TransferItemStatus.TRANSFERRING,
+                                direction = TransferDirection.INCOMING
+                            )
+                        )
+                        synchronized(outputWriteLock) {
+                            output.writeByte(FRAME_ITEM_READY)
+                            output.writeInt(wireSeq)
+                            output.writeByte(1)
+                            output.flush()
+                        }
+                    }
+                    FRAME_ITEM_CHUNK -> {
+                        val wireSeq = input.readInt()
+                        val state = incomingStreams[wireSeq]
+                            ?: throw IOException("Received chunk for unknown item $wireSeq.")
+                        val plainCount = input.readInt()
+                        require(plainCount in 1..BUFFER_SIZE && state.writtenPlain + plainCount <= state.announcedSize) {
+                            "Invalid encrypted chunk size."
+                        }
+                        val iv = ByteArray(GCM_IV_BYTES)
+                        input.readFully(iv)
+                        val encryptedLength = input.readInt()
+                        require(encryptedLength == plainCount + GCM_TAG_BYTES.toInt()) {
+                            "Encrypted chunk length is invalid."
+                        }
+                        val encryptedChunk = ByteArray(encryptedLength)
+                        input.readFully(encryptedChunk)
+                        val plainChunk = try {
+                            TransferChunkCrypto.decrypt(
+                                sessionKey = sessionKey,
+                                nonce = nonce,
+                                fileIndex = wireSeq,
+                                fileName = state.name,
+                                fileSize = state.announcedSize,
+                                chunkIndex = state.chunkIndex,
+                                plainLength = plainCount,
+                                iv = iv,
+                                ciphertextAndTag = encryptedChunk
+                            )
+                        } finally {
+                            iv.fill(0)
+                            encryptedChunk.fill(0)
+                        }
+                        try {
+                            state.outputStream.write(plainChunk)
+                            state.writtenPlain += plainChunk.size
+                        } finally {
+                            plainChunk.fill(0)
+                        }
+                        state.chunkIndex++
+                        updateRecvProgress(state)
+                    }
+                    FRAME_ITEM_ABORT -> {
+                        val wireSeq = input.readInt()
+                        val state = incomingStreams.remove(wireSeq)
+                        if (state != null) {
+                            runCatching { state.outputStream.close() }
+                            state.pending.abort()
+                            cumulativeIncomingBytes = (cumulativeIncomingBytes - state.announcedSize).coerceAtLeast(0L)
+                            TransferProgressStore.markItemCancelled(state.itemId)
+                            TransferProgressStore.refreshIdleState()
+                        }
+                        synchronized(outputWriteLock) {
+                            output.writeByte(FRAME_ITEM_DONE_ACK)
+                            output.writeInt(wireSeq)
+                            output.writeByte(1)
+                            output.flush()
+                        }
+                    }
+                    FRAME_ITEM_EOF -> {
+                        val wireSeq = input.readInt()
+                        val state = incomingStreams.remove(wireSeq)
+                            ?: throw IOException("Received EOF for unknown item $wireSeq.")
+                        try {
+                            state.outputStream.close()
+                            require(state.writtenPlain == state.announcedSize) {
+                                "Decrypted file size does not match metadata."
+                            }
+                            val published = state.pending.publish(state.wireType, state.announcedSize)
+                            val finalFile = if (published.wireType == "CONTACT_VCF" || published.wireType == "CONTACT_JSON") {
+                                ReceivedDataProcessor.importContactsIfPermitted(context, published)
+                            } else {
+                                published
+                            }
+                            TransferProgressStore.markItemCompleted(state.itemId, finalFile)
+                            TransferProgressStore.refreshIdleState()
+                            synchronized(outputWriteLock) {
+                                output.writeByte(FRAME_ITEM_DONE_ACK)
+                                output.writeInt(wireSeq)
+                                output.writeByte(1)
+                                output.flush()
+                            }
+                        } catch (error: Throwable) {
+                            state.pending.abort()
+                            runCatching {
+                                synchronized(outputWriteLock) {
+                                    output.writeByte(FRAME_ITEM_DONE_ACK)
+                                    output.writeInt(wireSeq)
+                                    output.writeByte(0)
+                                    output.flush()
+                                }
+                            }
+                            throw error
+                        }
+                    }
+                    else -> throw IOException("Unexpected transfer frame type: $frameType")
+                }
+            }
+
+            asyncFailure.get()?.let { throw it }
+
+            if (cancelled.get()) {
+                TransferProgressStore.cancel("Connection closed.")
+            } else if (peerDisconnected.get()) {
+                TransferProgressStore.cancel("${peerProfile.name} ended the connection.")
+            } else {
+                throw IOException("Connection with ${peerProfile.name} was lost.")
+            }
+        } finally {
+            sessionEnded.set(true)
+            activeOutput = null
+            incomingStreams.values.forEach { state ->
+                runCatching { state.outputStream.close() }
+                state.pending.abort()
+            }
+            incomingStreams.clear()
+            pendingReadyAcks.values.forEach { it.complete(false) }
+            pendingDoneAcks.values.forEach { it.complete(false) }
+            SenderTransferQueue.closeAndCleanup()
+            keepAliveThread.interrupt()
+            senderThread.interrupt()
+            runCatching { senderThread.join(1_500L) }
+        }
     }
 
-    private fun updateProgress(
+    private fun updateSendProgress(
         itemId: String,
         itemTransferred: Long,
-        overallTransferred: Long,
+        itemTotal: Long,
         fileName: String,
-        startedAt: Long
+        startedAtNanos: Long
     ) {
         val now = System.nanoTime()
-        if (now - lastProgressUpdateNanos < PROGRESS_UPDATE_INTERVAL_NANOS) return
-        lastProgressUpdateNanos = now
-        val elapsedSeconds = ((now - startedAt).coerceAtLeast(1L)) / 1_000_000_000.0
-        val speed = (overallTransferred / elapsedSeconds).toLong().coerceAtLeast(0L)
-        val total = TransferProgressStore.state.value.totalBytes
-        val remaining = (total - overallTransferred).coerceAtLeast(0L)
-        val eta = if (speed > 0L && total > 0L) remaining / speed else null
+        if (now - lastSendProgressNanos < PROGRESS_UPDATE_INTERVAL_NANOS && itemTransferred < itemTotal) return
+        lastSendProgressNanos = now
+        val elapsedSeconds = ((now - startedAtNanos).coerceAtLeast(1L)) / 1_000_000_000.0
+        val speed = (itemTransferred / elapsedSeconds).toLong().coerceAtLeast(0L)
+        val snapshot = TransferProgressStore.state.value
+        val remaining = (snapshot.totalBytes - snapshot.transferredBytes).coerceAtLeast(0L)
+        val eta = if (speed > 0L && remaining > 0L) remaining / speed else null
         TransferProgressStore.update { it.copy(currentFileName = fileName, status = TransferStatus.TRANSFERRING) }
         TransferProgressStore.updateItemProgress(
             itemId = itemId,
             itemTransferredBytes = itemTransferred,
-            overallTransferredBytes = overallTransferred,
+            overallTransferredBytes = null,
+            speedBytesPerSecond = speed,
+            etaSeconds = eta
+        )
+    }
+
+    private fun updateRecvProgress(state: IncomingTransferState) {
+        val now = System.nanoTime()
+        if (now - lastRecvProgressNanos < PROGRESS_UPDATE_INTERVAL_NANOS && state.writtenPlain < state.announcedSize) return
+        lastRecvProgressNanos = now
+        val elapsedSeconds = ((now - state.startedAtNanos).coerceAtLeast(1L)) / 1_000_000_000.0
+        val speed = (state.writtenPlain / elapsedSeconds).toLong().coerceAtLeast(0L)
+        val snapshot = TransferProgressStore.state.value
+        val remaining = (snapshot.totalBytes - snapshot.transferredBytes).coerceAtLeast(0L)
+        val eta = if (speed > 0L && remaining > 0L) remaining / speed else null
+        TransferProgressStore.update { it.copy(currentFileName = state.name, status = TransferStatus.TRANSFERRING) }
+        TransferProgressStore.updateItemProgress(
+            itemId = state.itemId,
+            itemTransferredBytes = state.writtenPlain,
+            overallTransferredBytes = null,
             speedBytesPerSecond = speed,
             etaSeconds = eta
         )
@@ -720,10 +906,10 @@ class SocketTransferEngine(private val context: Context) {
     }
 
     private fun profileAad(nonce: ByteArray, side: String): ByteArray =
-        "SHIK-PROFILE-v4|${Base64.encodeToString(nonce, Base64.NO_WRAP)}|$side".toByteArray(Charsets.UTF_8)
+        "SHIK-PROFILE-v5|${Base64.encodeToString(nonce, Base64.NO_WRAP)}|$side".toByteArray(Charsets.UTF_8)
 
     private fun itemAad(nonce: ByteArray, index: Int): ByteArray =
-        "SHIK-ITEM-v4|${Base64.encodeToString(nonce, Base64.NO_WRAP)}|$index".toByteArray(Charsets.UTF_8)
+        "SHIK-ITEM-v5|${Base64.encodeToString(nonce, Base64.NO_WRAP)}|$index".toByteArray(Charsets.UTF_8)
 
     private fun sanitizeIncomingName(name: String): String {
         val cleaned = name.replace(Regex("[\\\\/:*?\"<>|\\u0000-\\u001F]"), "_").trim().take(120)
@@ -732,7 +918,7 @@ class SocketTransferEngine(private val context: Context) {
     }
 
     companion object {
-        const val PROTOCOL_VERSION = 4
+        const val PROTOCOL_VERSION = 5
         const val BUFFER_SIZE = 65_536
         const val NONCE_BYTES = 24
         const val PROOF_BYTES = 32
@@ -740,21 +926,25 @@ class SocketTransferEngine(private val context: Context) {
         private const val FRAME_ITEM_CHUNK = 2
         private const val FRAME_ITEM_EOF = 3
         private const val FRAME_ITEM_ABORT = 4
-        private const val FRAME_SESSION_END = 5
+        private const val FRAME_KEEPALIVE = 6
+        private const val FRAME_ITEM_READY = 7
+        private const val FRAME_ITEM_DONE_ACK = 8
+        private const val FRAME_DISCONNECT = 9
         private const val GCM_IV_BYTES = TransferChunkCrypto.IV_BYTES
         private const val GCM_TAG_BYTES = 16L
         private const val GCM_TAG_BITS = 128
         const val END_MARKER = 0x5348494B
-        private val MAGIC = "SHIKXFR4".toByteArray(Charsets.US_ASCII)
+        private val MAGIC = "SHIKXFR5".toByteArray(Charsets.US_ASCII)
         private const val MAX_ITEM_HEADER_BYTES = 8 * 1024
         private const val MAX_PROFILE_FRAME_BYTES = 96 * 1024
         private const val MAX_AVATAR_BYTES = 64 * 1024
-        private const val MAX_ITEMS = 500
         private const val MAX_ITEM_BYTES = 8L * 1024L * 1024L * 1024L
         private const val MAX_TOTAL_BYTES = 32L * 1024L * 1024L * 1024L
         private const val CONNECT_TIMEOUT_MS = 20_000
         private const val HANDSHAKE_TIMEOUT_MS = 8_000
-        private const val SOCKET_TIMEOUT_MS = 120_000
+        private const val SOCKET_READ_TIMEOUT_MS = 35_000
+        private const val KEEPALIVE_INTERVAL_MS = 10_000L
+        private const val ACK_TIMEOUT_SECONDS = 30L
         private const val ACCEPT_TIMEOUT_MS = 181_000
         private const val PROGRESS_UPDATE_INTERVAL_NANOS = 120_000_000L
         private const val MAX_HANDSHAKE_ATTEMPTS = 5

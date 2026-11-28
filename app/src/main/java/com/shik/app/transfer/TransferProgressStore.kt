@@ -26,7 +26,9 @@ object TransferProgressStore {
     }
 
     fun update(transform: (TransferProgress) -> TransferProgress) {
-        mutableState.value = transform(mutableState.value).copy(updatedAtMillis = System.currentTimeMillis())
+        synchronized(this) {
+            mutableState.value = transform(mutableState.value).copy(updatedAtMillis = System.currentTimeMillis())
+        }
     }
 
     fun waiting(
@@ -35,14 +37,16 @@ object TransferProgressStore {
         listeningNonce: String = "",
         message: String = "Waiting for a Shik peer…"
     ) {
-        mutableState.value = TransferProgress(
-            role = TransferRole.RECEIVER,
-            status = TransferStatus.WAITING,
-            peerName = peerName,
-            message = message,
-            listeningPort = listeningPort,
-            listeningNonce = listeningNonce
-        )
+        synchronized(this) {
+            mutableState.value = TransferProgress(
+                role = TransferRole.RECEIVER,
+                status = TransferStatus.WAITING,
+                peerName = peerName,
+                message = message,
+                listeningPort = listeningPort,
+                listeningNonce = listeningNonce
+            )
+        }
     }
 
     fun setPeerProfile(profile: PeerProfileInfo) {
@@ -54,29 +58,39 @@ object TransferProgressStore {
         }
     }
 
+    fun connected(peerProfile: PeerProfileInfo, message: String = "") {
+        update { current ->
+            val hasActive = current.items.any {
+                it.status == TransferItemStatus.QUEUED || it.status == TransferItemStatus.TRANSFERRING
+            }
+            current.copy(
+                peerName = peerProfile.name,
+                peerProfile = peerProfile,
+                status = if (hasActive) TransferStatus.TRANSFERRING else TransferStatus.CONNECTED,
+                sessionConnectedAtMillis = if (current.sessionConnectedAtMillis > 0L) current.sessionConnectedAtMillis else System.currentTimeMillis(),
+                message = message.ifBlank { "Connected to ${peerProfile.name}" }
+            )
+        }
+    }
+
     fun setItems(items: List<TransferItemProgress>) {
         update { current ->
-            val activeTotalBytes = items
-                .filter { it.status != TransferItemStatus.CANCELLED && it.status != TransferItemStatus.FAILED }
-                .sumOf { it.totalBytes.coerceAtLeast(0L) }
-            val activeCount = items.count { it.status != TransferItemStatus.CANCELLED }
-            current.copy(
-                items = items,
-                totalFiles = activeCount,
-                totalBytes = activeTotalBytes
-            )
+            recomputeAggregates(current.copy(items = items))
         }
     }
 
     fun appendItems(newItems: List<TransferItemProgress>) {
         if (newItems.isEmpty()) return
         update { current ->
-            val combined = current.items + newItems
-            val addedBytes = newItems.sumOf { it.totalBytes.coerceAtLeast(0L) }
-            current.copy(
-                items = combined,
-                totalFiles = current.totalFiles + newItems.size,
-                totalBytes = current.totalBytes + addedBytes
+            val nextStatus = if (current.status == TransferStatus.CONNECTED || current.status == TransferStatus.COMPLETED) {
+                TransferStatus.TRANSFERRING
+            } else current.status
+            recomputeAggregates(
+                current.copy(
+                    items = current.items + newItems,
+                    status = nextStatus,
+                    message = "Sending ${newItems.first().name}"
+                )
             )
         }
     }
@@ -89,13 +103,13 @@ object TransferProgressStore {
             } else {
                 current.items + item
             }
-            val addedBytes = if (exists) 0L else item.totalBytes.coerceAtLeast(0L)
-            current.copy(
-                items = nextItems,
-                totalFiles = nextItems.count { it.status != TransferItemStatus.CANCELLED },
-                totalBytes = current.totalBytes + addedBytes,
-                currentFileName = item.name,
-                status = TransferStatus.TRANSFERRING
+            recomputeAggregates(
+                current.copy(
+                    items = nextItems,
+                    currentFileName = item.name,
+                    status = TransferStatus.TRANSFERRING,
+                    message = "Receiving ${item.name}"
+                )
             )
         }
     }
@@ -105,10 +119,12 @@ object TransferProgressStore {
             val nextItems = current.items.map {
                 if (it.id == itemId) it.copy(status = TransferItemStatus.TRANSFERRING) else it
             }
-            current.copy(
-                items = nextItems,
-                status = TransferStatus.TRANSFERRING,
-                currentFileName = itemName
+            recomputeAggregates(
+                current.copy(
+                    items = nextItems,
+                    status = TransferStatus.TRANSFERRING,
+                    currentFileName = itemName
+                )
             )
         }
     }
@@ -116,7 +132,7 @@ object TransferProgressStore {
     fun updateItemProgress(
         itemId: String,
         itemTransferredBytes: Long,
-        overallTransferredBytes: Long,
+        overallTransferredBytes: Long? = null,
         speedBytesPerSecond: Long,
         etaSeconds: Long?
     ) {
@@ -126,9 +142,9 @@ object TransferProgressStore {
                     item.copy(transferredBytes = itemTransferredBytes.coerceAtMost(item.totalBytes))
                 } else item
             }
-            current.copy(
-                items = nextItems,
-                transferredBytes = overallTransferredBytes,
+            val recomputed = recomputeAggregates(current.copy(items = nextItems))
+            recomputed.copy(
+                transferredBytes = overallTransferredBytes ?: recomputed.transferredBytes,
                 speedBytesPerSecond = speedBytesPerSecond,
                 etaSeconds = etaSeconds
             )
@@ -148,44 +164,53 @@ object TransferProgressStore {
                     )
                 } else item
             }
-            val completedCount = nextItems.count { it.status == TransferItemStatus.COMPLETED }
             val nextNames = if (completedName != null && completedName !in current.completedFileNames) {
                 current.completedFileNames + completedName!!
             } else current.completedFileNames
             val nextReceived = if (receivedFile != null && current.receivedFiles.none { it.contentUri == receivedFile.contentUri }) {
                 current.receivedFiles + receivedFile
             } else current.receivedFiles
-            val activeTransferred = nextItems
-                .filter { it.status != TransferItemStatus.CANCELLED && it.status != TransferItemStatus.FAILED }
-                .sumOf { it.transferredBytes.coerceAtLeast(0L) }
-            current.copy(
-                items = nextItems,
-                completedFiles = completedCount,
-                completedFileNames = nextNames,
-                receivedFiles = nextReceived,
-                transferredBytes = maxOf(current.transferredBytes, activeTransferred).coerceAtMost(current.totalBytes)
+            recomputeAggregates(
+                current.copy(
+                    items = nextItems,
+                    completedFileNames = nextNames,
+                    receivedFiles = nextReceived
+                )
             )
         }
     }
 
     fun markItemCancelled(itemId: String) {
         update { current ->
-            var deductedTotal = 0L
-            var deductedTransferred = 0L
             val nextItems = current.items.map { item ->
                 if (item.id == itemId && item.status != TransferItemStatus.COMPLETED && item.status != TransferItemStatus.CANCELLED) {
-                    deductedTotal = item.totalBytes.coerceAtLeast(0L)
-                    deductedTransferred = item.transferredBytes.coerceAtLeast(0L)
                     item.copy(status = TransferItemStatus.CANCELLED)
                 } else item
             }
-            val activeTotal = nextItems.count { it.status != TransferItemStatus.CANCELLED }
-            current.copy(
-                items = nextItems,
-                totalFiles = activeTotal,
-                totalBytes = (current.totalBytes - deductedTotal).coerceAtLeast(0L),
-                transferredBytes = (current.transferredBytes - deductedTransferred).coerceAtLeast(0L)
-            )
+            recomputeAggregates(current.copy(items = nextItems))
+        }
+    }
+
+    fun refreshIdleState(idleMessage: String? = null) {
+        update { current ->
+            if (current.status in setOf(TransferStatus.FAILED, TransferStatus.CANCELLED, TransferStatus.IDLE)) {
+                return@update current
+            }
+            val hasPending = current.items.any {
+                it.status == TransferItemStatus.QUEUED || it.status == TransferItemStatus.TRANSFERRING
+            }
+            if (hasPending) {
+                current
+            } else {
+                val recomputed = recomputeAggregates(current)
+                recomputed.copy(
+                    status = TransferStatus.CONNECTED,
+                    currentFileName = "",
+                    speedBytesPerSecond = 0L,
+                    etaSeconds = null,
+                    message = idleMessage ?: "Connected to ${current.peerName.ifBlank { "Shik" }}"
+                )
+            }
         }
     }
 
@@ -205,7 +230,7 @@ object TransferProgressStore {
         }
     }
 
-    fun cancel(message: String = "Transfer cancelled.") {
+    fun cancel(message: String = "Connection closed.") {
         update { current ->
             val nextItems = current.items.map { item ->
                 if (item.status == TransferItemStatus.QUEUED || item.status == TransferItemStatus.TRANSFERRING) {
@@ -232,16 +257,14 @@ object TransferProgressStore {
                     if (matched != null) item.copy(receivedFile = matched) else item
                 } else item
             }
-            val completedCount = nextItems.count { it.status == TransferItemStatus.COMPLETED }
-            current.copy(
+            val recomputed = recomputeAggregates(current.copy(items = nextItems))
+            recomputed.copy(
                 status = TransferStatus.COMPLETED,
-                items = nextItems,
-                transferredBytes = current.totalBytes,
+                transferredBytes = recomputed.totalBytes,
                 speedBytesPerSecond = 0L,
                 etaSeconds = 0L,
                 message = message,
                 currentFileName = "",
-                completedFiles = completedCount,
                 receivedFiles = receivedFiles
             )
         }
@@ -263,6 +286,27 @@ object TransferProgressStore {
     }
 
     fun reset() {
-        mutableState.value = TransferProgress()
+        synchronized(this) {
+            mutableState.value = TransferProgress()
+        }
+    }
+
+    private fun recomputeAggregates(progress: TransferProgress): TransferProgress {
+        val activeItems = progress.items.filter {
+            it.status != TransferItemStatus.CANCELLED && it.status != TransferItemStatus.FAILED
+        }
+        val activeTotalBytes = activeItems.sumOf { it.totalBytes.coerceAtLeast(0L) }
+        val activeTransferredBytes = activeItems.sumOf {
+            if (it.status == TransferItemStatus.COMPLETED) it.totalBytes.coerceAtLeast(0L)
+            else it.transferredBytes.coerceIn(0L, it.totalBytes.coerceAtLeast(0L))
+        }
+        val completedCount = progress.items.count { it.status == TransferItemStatus.COMPLETED }
+        val activeCount = progress.items.count { it.status != TransferItemStatus.CANCELLED }
+        return progress.copy(
+            totalFiles = activeCount,
+            completedFiles = completedCount,
+            totalBytes = activeTotalBytes,
+            transferredBytes = activeTransferredBytes
+        )
     }
 }

@@ -6,8 +6,9 @@ import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Thread-safe live queue for an active sender transfer session.
- * Supports appending newly selected items mid-transfer and cancelling queued or active items.
+ * Thread-safe persistent queue for an active peer transfer session (on either side).
+ * Supports appending newly selected items at any point while connected and cancelling
+ * queued or active items cleanly.
  */
 object SenderTransferQueue {
     data class Entry(
@@ -23,7 +24,7 @@ object SenderTransferQueue {
         NOT_FOUND
     }
 
-    private val lock = Any()
+    private val lock = Object()
     private val entries = ArrayList<Entry>()
     private var activeNonce: String? = null
     private var sessionClosed: Boolean = true
@@ -42,9 +43,11 @@ object SenderTransferQueue {
                     name = prepared.name,
                     wireType = prepared.wireType,
                     totalBytes = prepared.sizeBytes,
-                    status = TransferItemStatus.QUEUED
+                    status = TransferItemStatus.QUEUED,
+                    direction = TransferDirection.OUTGOING
                 )
             }
+            lock.notifyAll()
             return progressItems
         }
     }
@@ -58,12 +61,12 @@ object SenderTransferQueue {
         synchronized(lock) {
             if (sessionClosed) {
                 prepared.forEach { runCatching { it.cleanup() } }
-                return Result.failure(IllegalStateException("Transfer session has already finished."))
+                return Result.failure(IllegalStateException("Transfer session is not active."))
             }
             val currentTotalCount = entries.count { it.status != TransferItemStatus.CANCELLED }
             if (currentTotalCount + prepared.size > MAX_SESSION_ITEMS) {
                 prepared.forEach { runCatching { it.cleanup() } }
-                return Result.failure(IllegalArgumentException("Cannot exceed $MAX_SESSION_ITEMS items in one transfer session."))
+                return Result.failure(IllegalArgumentException("Cannot exceed $MAX_SESSION_ITEMS items in one session."))
             }
             val currentTotalBytes = entries
                 .filter { it.status != TransferItemStatus.CANCELLED }
@@ -82,23 +85,50 @@ object SenderTransferQueue {
                     name = item.name,
                     wireType = item.wireType,
                     totalBytes = item.sizeBytes,
-                    status = TransferItemStatus.QUEUED
+                    status = TransferItemStatus.QUEUED,
+                    direction = TransferDirection.OUTGOING
                 )
             }
             TransferProgressStore.appendItems(appendedProgress)
+            lock.notifyAll()
             return Result.success(appendedProgress)
         }
     }
 
-    fun pollNextQueuedOrClose(): Entry? {
+    /** Blocks until an outgoing item is queued, [shouldAbort] becomes true, or the session closes. */
+    fun awaitNextQueued(shouldAbort: () -> Boolean): Entry? {
         synchronized(lock) {
-            val next = entries.firstOrNull { it.status == TransferItemStatus.QUEUED && !it.cancelRequested.get() }
-            if (next != null) {
-                next.status = TransferItemStatus.TRANSFERRING
-                return next
+            while (!sessionClosed && !shouldAbort()) {
+                val next = entries.firstOrNull { it.status == TransferItemStatus.QUEUED && !it.cancelRequested.get() }
+                if (next != null) {
+                    next.status = TransferItemStatus.TRANSFERRING
+                    return next
+                }
+                try {
+                    lock.wait(500L)
+                } catch (_: InterruptedException) {
+                    return null
+                }
             }
-            sessionClosed = true
             return null
+        }
+    }
+
+    /** Non-blocking poll without closing the persistent session. */
+    fun pollNextQueued(): Entry? {
+        synchronized(lock) {
+            if (sessionClosed) return null
+            val next = entries.firstOrNull { it.status == TransferItemStatus.QUEUED && !it.cancelRequested.get() }
+                ?: return null
+            next.status = TransferItemStatus.TRANSFERRING
+            return next
+        }
+    }
+
+    fun hasPendingOutgoing(): Boolean = synchronized(lock) {
+        !sessionClosed && entries.any {
+            (it.status == TransferItemStatus.QUEUED || it.status == TransferItemStatus.TRANSFERRING) &&
+                !it.cancelRequested.get()
         }
     }
 
@@ -139,6 +169,7 @@ object SenderTransferQueue {
         queuedCleanup?.let { runCatching { it.cleanup() } }
         if (result == CancelResult.CANCELLED_QUEUED) {
             TransferProgressStore.markItemCancelled(itemId)
+            TransferProgressStore.refreshIdleState()
         }
         return result
     }
@@ -151,11 +182,18 @@ object SenderTransferQueue {
         entries.count { it.status != TransferItemStatus.CANCELLED }
     }
 
+    fun notifyStateChanged() {
+        synchronized(lock) {
+            lock.notifyAll()
+        }
+    }
+
     fun closeAndCleanup() {
         synchronized(lock) {
             sessionClosed = true
             activeNonce = null
             cleanupLocked()
+            lock.notifyAll()
         }
     }
 

@@ -1,13 +1,9 @@
 package com.shik.app.connection
 
-import android.Manifest
-import android.content.pm.PackageManager
 import android.os.Build
 import android.os.SystemClock
 import android.util.Base64
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -55,10 +51,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.shik.app.profile.ProfileAvatar
-import com.shik.app.transfer.TransferProgressScreen
 import com.shik.app.transfer.TransferProgressStore
 import com.shik.app.transfer.TransferRole
 import com.shik.app.transfer.TransferServiceController
@@ -85,72 +79,70 @@ fun ReceiverWaitScreen(
     networkManager: ShikNetworkManager,
     onBack: () -> Unit
 ) {
-    BackHandler(onBack = onBack)
-
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val screenActive = remember { AtomicBoolean(true) }
     val isPersian = shikString("fa", "en") == "fa"
     val transferProgress by TransferProgressStore.state.collectAsStateWithLifecycle()
 
+    val (prereqState, refreshPrereqs) = rememberConnectionPrerequisites()
+    val prereqsReady = prereqState.allSatisfied(requireCamera = false)
+
     var qr by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
     var status by remember { mutableStateOf(if (isPersian) "در حال آماده‌سازی شبکه محلی…" else "Preparing local Wi-Fi network…") }
     var failed by remember { mutableStateOf(false) }
-    var permissionReady by remember {
-        mutableStateOf(
-            Build.VERSION.SDK_INT < 33 || ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.NEARBY_WIFI_DEVICES
-            ) == PackageManager.PERMISSION_GRANTED
-        )
-    }
     var restartToken by remember { mutableIntStateOf(0) }
     var expiresAtMillis by remember { mutableLongStateOf(0L) }
     var remainingSeconds by remember { mutableLongStateOf(180L) }
 
-    val nearbyPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        permissionReady = it
-        if (!it) {
-            status = if (isPersian) "برای ایجاد شبکه محلی، اجازه دستگاه‌های نزدیک لازم است." else "Nearby devices permission is required to start the local network."
-            failed = true
-        }
+    fun teardownWaitingSession() {
+        TransferServiceController.stop(context)
+        TransferProgressStore.reset()
+        networkManager.stopReceiverHotspot()
+    }
+
+    BackHandler {
+        teardownWaitingSession()
+        onBack()
     }
 
     DisposableEffect(networkManager) {
         screenActive.set(true)
         onDispose {
             screenActive.set(false)
-            TransferServiceController.stop(context)
-            TransferProgressStore.reset()
-            networkManager.stopReceiverHotspot()
+            // Keep hotspot and service alive if a peer already authenticated & entered the connection screen!
+            if (!TransferProgressStore.state.value.isSessionActive) {
+                teardownWaitingSession()
+            }
         }
     }
 
-    LaunchedEffect(Unit) {
-        if (Build.VERSION.SDK_INT >= 33 && !permissionReady) {
-            nearbyPermission.launch(Manifest.permission.NEARBY_WIFI_DEVICES)
+    LaunchedEffect(connectionPassword, prereqsReady, restartToken, isPersian) {
+        if (!prereqsReady) {
+            if (!TransferProgressStore.state.value.isSessionActive) {
+                teardownWaitingSession()
+            }
+            qr = null
+            failed = false
+            expiresAtMillis = 0L
+            return@LaunchedEffect
         }
-    }
 
-    LaunchedEffect(connectionPassword, permissionReady, restartToken, isPersian) {
-        TransferServiceController.stop(context)
-        TransferProgressStore.reset()
-        networkManager.stopReceiverHotspot()
+        if (TransferProgressStore.state.value.isSessionActive) return@LaunchedEffect
+
+        teardownWaitingSession()
         qr = null
         failed = false
         expiresAtMillis = 0L
         status = if (isPersian) "در حال آماده‌سازی شبکه محلی…" else "Preparing local Wi-Fi network…"
 
         if (connectionPassword.isNullOrBlank() || connectionPassword.length < CryptoUtils.MIN_PASSWORD_LENGTH) {
-            status = if (isPersian) "رمز اتصال باید حداقل ۸ نویسه داشته باشد. آن را در تنظیمات پروفایل تغییر بده." else "Connection password must be at least 8 characters. Update it in profile settings."
-            failed = true
-        } else if (!permissionReady) {
-            status = if (isPersian) "برای ایجاد شبکه محلی، اجازه دستگاه‌های نزدیک لازم است." else "Nearby devices permission is required to start the local network."
+            status = if (isPersian) "رمز اتصال باید حداقل ۸ نویسه داشته باشد. آن را در پروفایل تغییر بده." else "Connection password must be at least 8 characters. Update it in your profile."
             failed = true
         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             networkManager.startReceiverHotspot(
                 onHotspotStopped = {
-                    if (screenActive.get()) {
+                    if (screenActive.get() && !TransferProgressStore.state.value.isSessionActive) {
                         scope.launch(Dispatchers.Main.immediate) {
                             qr = null
                             failed = true
@@ -211,7 +203,6 @@ fun ReceiverWaitScreen(
                             return@launch
                         }
 
-                        // Wait until the TCP ServerSocket actually binds and reports its real port before building QR.
                         val boundPort = withContext(Dispatchers.Default) {
                             val deadline = SystemClock.elapsedRealtime() + SERVER_READY_TIMEOUT_MS
                             while (SystemClock.elapsedRealtime() < deadline) {
@@ -240,14 +231,12 @@ fun ReceiverWaitScreen(
                         }
 
                         if (!screenActive.get()) {
-                            TransferServiceController.stop(context)
-                            networkManager.stopReceiverHotspot()
+                            teardownWaitingSession()
                             return@launch
                         }
 
                         boundPort.onFailure { err ->
-                            TransferServiceController.stop(context)
-                            networkManager.stopReceiverHotspot()
+                            teardownWaitingSession()
                             qr = null
                             failed = true
                             status = err.localizedMessage ?: if (isPersian) "سرور انتقال آماده نشد. دوباره تلاش کن." else "Transfer server failed to initialize."
@@ -274,8 +263,7 @@ fun ReceiverWaitScreen(
                         }
 
                         if (!screenActive.get()) {
-                            TransferServiceController.stop(context)
-                            networkManager.stopReceiverHotspot()
+                            teardownWaitingSession()
                             return@launch
                         }
 
@@ -285,13 +273,12 @@ fun ReceiverWaitScreen(
                             remainingSeconds = ((expiresAt - System.currentTimeMillis()) / 1000L).coerceAtLeast(0L)
                             failed = false
                             status = if (isPersian) {
-                                "شبکه و سرور انتقال آماده‌اند؛ کد را با گوشی فرستنده اسکن کن."
+                                "شبکه و سرور آماده است؛ کد را با گوشی مقابل اسکن کن."
                             } else {
-                                "Local network and transfer server are ready. Scan this QR code with the sender phone."
+                                "Local network and server ready. Scan this QR code with the other phone."
                             }
                         }.onFailure { error ->
-                            TransferServiceController.stop(context)
-                            networkManager.stopReceiverHotspot()
+                            teardownWaitingSession()
                             qr = null
                             failed = true
                             status = error.localizedMessage ?: if (isPersian) "ساخت QR ناموفق بود." else "Could not generate the QR code."
@@ -303,25 +290,17 @@ fun ReceiverWaitScreen(
                     failed = true
                 }
             }
-        } else {
-            status = if (isPersian) "این نسخه اندروید برای ایجاد شبکه محلی پشتیبانی نمی‌شود." else "This Android version does not support local-only hotspot mode."
-            failed = true
         }
     }
 
     LaunchedEffect(expiresAtMillis, transferProgress.status) {
         if (expiresAtMillis <= 0L) return@LaunchedEffect
-        if (transferProgress.role == TransferRole.RECEIVER && transferProgress.status in setOf(
-                TransferStatus.AUTHENTICATING, TransferStatus.TRANSFERRING,
-                TransferStatus.PROCESSING, TransferStatus.COMPLETED
-            )
-        ) return@LaunchedEffect
+        if (transferProgress.isSessionActive) return@LaunchedEffect
         while (true) {
             val remaining = ((expiresAtMillis - System.currentTimeMillis()) / 1000L).coerceAtLeast(0L)
             remainingSeconds = remaining
             if (remaining == 0L) {
-                TransferServiceController.stop(context)
-                networkManager.stopReceiverHotspot()
+                teardownWaitingSession()
                 qr = null
                 status = if (isPersian) "اعتبار QR تمام شد. برای تولید کد تازه، دوباره تلاش کن." else "QR expired. Generate a new code to continue."
                 failed = true
@@ -331,38 +310,25 @@ fun ReceiverWaitScreen(
         }
     }
 
-    if (transferProgress.role == TransferRole.RECEIVER && transferProgress.status in setOf(
-            TransferStatus.AUTHENTICATING, TransferStatus.TRANSFERRING,
-            TransferStatus.PROCESSING, TransferStatus.COMPLETED,
-            TransferStatus.FAILED, TransferStatus.CANCELLED
-        )
-    ) {
-        TransferProgressScreen(
-            onBack = onBack,
-            onCancel = {
-                TransferServiceController.stop(context)
-                networkManager.stopReceiverHotspot()
-                TransferProgressStore.cancel()
-            }
-        )
-        return
-    }
-
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(ShikColors.IceBackground)
             .windowInsetsPadding(WindowInsets.safeDrawing)
-            .padding(horizontal = 20.dp, vertical = 14.dp)
-            .verticalScroll(rememberScrollState()),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+            .padding(horizontal = 20.dp, vertical = 14.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Row(
             modifier = Modifier.fillMaxWidth().widthIn(max = 560.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = onBack, modifier = Modifier.size(48.dp).testTag("receiver_back_button")) {
+            IconButton(
+                onClick = {
+                    teardownWaitingSession()
+                    onBack()
+                },
+                modifier = Modifier.size(48.dp).testTag("receiver_back_button")
+            ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
                     contentDescription = shikString("بازگشت", "Back"),
@@ -376,127 +342,140 @@ fun ReceiverWaitScreen(
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.weight(1f)
             )
-            IconButton(
-                onClick = {
-                    networkManager.stopReceiverHotspot()
-                    restartToken++
-                },
-                modifier = Modifier.size(48.dp).testTag("refresh_qr_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Refresh,
-                    contentDescription = shikString("تولید QR تازه", "Generate fresh QR"),
-                    tint = ShikColors.RoyalBlue
-                )
+            if (prereqsReady) {
+                IconButton(
+                    onClick = {
+                        networkManager.stopReceiverHotspot()
+                        restartToken++
+                    },
+                    modifier = Modifier.size(48.dp).testTag("refresh_qr_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Refresh,
+                        contentDescription = shikString("تولید QR تازه", "Generate fresh QR"),
+                        tint = ShikColors.RoyalBlue
+                    )
+                }
             }
         }
 
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .widthIn(max = 520.dp)
-                .shikGlass(cornerRadius = 28.dp, elevation = 6.dp)
-                .padding(22.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                ProfileAvatar(profilePictureUri, presetAvatarId, size = 54.dp)
-                Column {
-                    Text(
-                        text = username.ifBlank { "Shik" },
-                        style = MaterialTheme.typography.titleMedium,
-                        color = ShikColors.DeepBlue,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = shikString("آماده دریافت امن", "Ready for secure receive"),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = ShikColors.TextSecondary
-                    )
-                }
-            }
-
-            qr?.let { bitmap ->
-                Surface(
-                    shape = RoundedCornerShape(24.dp),
-                    color = Color.White,
-                    shadowElevation = 6.dp
-                ) {
-                    Image(
-                        bitmap = bitmap.asImageBitmap(),
-                        contentDescription = shikString("کد اتصال شیک", "Shik connection QR"),
-                        modifier = Modifier.size(268.dp).padding(12.dp).testTag("receiver_qr_image")
-                    )
-                }
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = Color(0xFFE7F2FF)
-                ) {
-                    Text(
-                        text = "${remainingSeconds / 60}:${(remainingSeconds % 60).toString().padStart(2, '0')}",
-                        color = ShikColors.DeepBlue,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
-                    )
-                }
-            } ?: if (!failed) {
-                Column(
-                    modifier = Modifier.size(220.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    CircularProgressIndicator(color = ShikColors.RoyalBlue)
-                }
-            } else {
-                Spacer(Modifier.height(4.dp))
-            }
-
-            Text(
-                text = status,
-                textAlign = TextAlign.Center,
-                color = if (failed) MaterialTheme.colorScheme.error else ShikColors.DeepBlue,
-                style = MaterialTheme.typography.bodyMedium
+        if (!prereqsReady) {
+            ConnectionPrerequisitePrompt(
+                state = prereqState,
+                requireCamera = false,
+                onRefreshState = refreshPrereqs,
+                modifier = Modifier.weight(1f).widthIn(max = 520.dp)
             )
+        } else {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 520.dp)
+                        .shikGlass(cornerRadius = 28.dp, elevation = 6.dp)
+                        .padding(22.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        ProfileAvatar(profilePictureUri, presetAvatarId, size = 54.dp)
+                        Column {
+                            Text(
+                                text = username.ifBlank { "Shik" },
+                                style = MaterialTheme.typography.titleMedium,
+                                color = ShikColors.DeepBlue,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = shikString("آماده اتصال امن و دوطرفه", "Ready for two-way connection"),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = ShikColors.TextSecondary
+                            )
+                        }
+                    }
 
-            if (transferProgress.role == TransferRole.RECEIVER && transferProgress.status == TransferStatus.WAITING && qr != null) {
+                    qr?.let { bitmap ->
+                        Surface(
+                            shape = RoundedCornerShape(24.dp),
+                            color = Color.White,
+                            shadowElevation = 6.dp
+                        ) {
+                            Image(
+                                bitmap = bitmap.asImageBitmap(),
+                                contentDescription = shikString("کد اتصال شیک", "Shik connection QR"),
+                                modifier = Modifier.size(268.dp).padding(12.dp).testTag("receiver_qr_image")
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = Color(0xFFE7F2FF)
+                        ) {
+                            Text(
+                                text = "${remainingSeconds / 60}:${(remainingSeconds % 60).toString().padStart(2, '0')}",
+                                color = ShikColors.DeepBlue,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                            )
+                        }
+                    } ?: if (!failed) {
+                        Column(
+                            modifier = Modifier.size(220.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            CircularProgressIndicator(color = ShikColors.RoyalBlue)
+                        }
+                    } else {
+                        Spacer(Modifier.height(4.dp))
+                    }
+
+                    Text(
+                        text = status,
+                        textAlign = TextAlign.Center,
+                        color = if (failed) MaterialTheme.colorScheme.error else ShikColors.DeepBlue,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+
+                    if (transferProgress.role == TransferRole.RECEIVER && transferProgress.status == TransferStatus.WAITING && qr != null) {
+                        Text(
+                            text = shikString("سرور انتقال فعال است و منتظر گوشی مقابل می‌ماند.", "Transfer server is listening and waiting for peer connection."),
+                            textAlign = TextAlign.Center,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color(0xFF168653)
+                        )
+                    }
+                }
+
                 Text(
-                    text = shikString("سرور انتقال فعال است و منتظر گوشی فرستنده می‌ماند.", "Transfer server is listening and waiting for the sender phone."),
+                    text = shikString(
+                        "گوشی مقابل پس از اسکن این کد به صفحه اتصال مشترک وارد می‌شود و هر دو طرف می‌توانند فایل بفرستند.",
+                        "Once scanned, both phones open the shared connection screen and can send files in both directions."
+                    ),
                     textAlign = TextAlign.Center,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = Color(0xFF168653)
+                    style = MaterialTheme.typography.bodySmall,
+                    color = ShikColors.TextSecondary,
+                    modifier = Modifier.widthIn(max = 500.dp)
                 )
-            }
-        }
 
-        Text(
-            text = shikString(
-                "گوشی فرستنده باید Shik را باز کند، فایل‌ها را انتخاب کند و این کد را اسکن کند. هر کد ۳ دقیقه اعتبار دارد.",
-                "On the sender phone, open Shik, pick your files, and scan this QR code. Each code stays valid for 3 minutes."
-            ),
-            textAlign = TextAlign.Center,
-            style = MaterialTheme.typography.bodySmall,
-            color = ShikColors.TextSecondary,
-            modifier = Modifier.widthIn(max = 500.dp)
-        )
-
-        if (failed && Build.VERSION.SDK_INT >= 33 && !permissionReady) {
-            Button(
-                onClick = { nearbyPermission.launch(Manifest.permission.NEARBY_WIFI_DEVICES) },
-                modifier = Modifier.height(48.dp).testTag("allow_nearby_button")
-            ) {
-                Text(shikString("اجازه دستگاه‌های نزدیک", "Allow nearby devices"))
-            }
-        } else if (failed) {
-            Button(
-                onClick = {
-                    networkManager.stopReceiverHotspot()
-                    restartToken++
-                },
-                modifier = Modifier.height(48.dp).testTag("retry_qr_button")
-            ) {
-                Text(shikString("تولید QR جدید", "Generate a new QR"))
+                if (failed) {
+                    Button(
+                        onClick = {
+                            networkManager.stopReceiverHotspot()
+                            restartToken++
+                        },
+                        modifier = Modifier.height(48.dp).testTag("retry_qr_button")
+                    ) {
+                        Text(shikString("تولید QR جدید", "Generate a new QR"))
+                    }
+                }
             }
         }
     }

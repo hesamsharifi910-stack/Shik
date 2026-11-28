@@ -5,7 +5,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.net.wifi.WifiManager
 import android.os.Build
@@ -18,7 +21,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
 
-/** Foreground owner for a user-initiated local-device transfer or receiver session. */
+/** Foreground owner for persistent bidirectional local-device transfer sessions. */
 class ShikTransferService : Service() {
     private val worker = Executors.newSingleThreadExecutor()
     private var notifier: ScheduledExecutorService? = null
@@ -26,11 +29,32 @@ class ShikTransferService : Service() {
     private var transferWakeLock: PowerManager.WakeLock? = null
     private var transferWifiLock: WifiManager.WifiLock? = null
     @Volatile private var activeNonce: String? = null
+    private var wifiReceiverRegistered = false
+
+    private val wifiStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != WifiManager.WIFI_STATE_CHANGED_ACTION) return
+            val state = intent.getIntExtra(WifiManager.EXTRA_WIFI_STATE, WifiManager.WIFI_STATE_UNKNOWN)
+            if (state == WifiManager.WIFI_STATE_DISABLING || state == WifiManager.WIFI_STATE_DISABLED) {
+                if (TransferProgressStore.state.value.isSessionActive ||
+                    TransferProgressStore.state.value.status == TransferStatus.WAITING
+                ) {
+                    TransferProgressStore.cancel("Wi-Fi was turned off.")
+                    engine.disconnectGracefully()
+                    stopSelf()
+                }
+            }
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
         engine = SocketTransferEngine(applicationContext)
         createNotificationChannel()
+        runCatching {
+            registerReceiver(wifiStateReceiver, IntentFilter(WifiManager.WIFI_STATE_CHANGED_ACTION))
+            wifiReceiverRegistered = true
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -39,7 +63,7 @@ class ShikTransferService : Service() {
             return START_NOT_STICKY
         }
         if (intent.action == ACTION_CANCEL) {
-            engine.cancel()
+            engine.disconnectGracefully()
             stopSelf(startId)
             return START_NOT_STICKY
         }
@@ -73,11 +97,16 @@ class ShikTransferService : Service() {
                             localPhotoUri = localPhotoUri
                         )
                     } catch (error: Throwable) {
-                        if (TransferProgressStore.state.value.status !in setOf(TransferStatus.COMPLETED, TransferStatus.CANCELLED, TransferStatus.FAILED)) {
+                        if (TransferProgressStore.state.value.status !in setOf(
+                                TransferStatus.COMPLETED,
+                                TransferStatus.CANCELLED,
+                                TransferStatus.FAILED
+                            )
+                        ) {
                             if (engine.isCancelled() || error is java.io.InterruptedIOException || Thread.currentThread().isInterrupted) {
-                                TransferProgressStore.cancel("Receiver session cancelled.")
+                                TransferProgressStore.cancel("Connection closed.")
                             } else {
-                                TransferProgressStore.fail(error.localizedMessage ?: "Receiver session failed.", TransferRole.RECEIVER)
+                                TransferProgressStore.fail(error.localizedMessage ?: "Connection failed.", TransferRole.RECEIVER)
                             }
                         }
                     } finally {
@@ -114,11 +143,16 @@ class ShikTransferService : Service() {
                             senderPhotoUri = senderPhotoUri
                         )
                     } catch (error: Throwable) {
-                        if (TransferProgressStore.state.value.status !in setOf(TransferStatus.CANCELLED, TransferStatus.COMPLETED)) {
+                        if (TransferProgressStore.state.value.status !in setOf(
+                                TransferStatus.CANCELLED,
+                                TransferStatus.COMPLETED,
+                                TransferStatus.FAILED
+                            )
+                        ) {
                             if (engine.isCancelled() || error is java.io.InterruptedIOException || Thread.currentThread().isInterrupted) {
-                                TransferProgressStore.cancel("Sender transfer cancelled.")
+                                TransferProgressStore.cancel("Connection closed.")
                             } else {
-                                TransferProgressStore.fail(error.localizedMessage ?: "Sender transfer failed.", TransferRole.SENDER)
+                                TransferProgressStore.fail(error.localizedMessage ?: "Connection failed.", TransferRole.SENDER)
                             }
                         }
                         key.fill(0)
@@ -134,6 +168,13 @@ class ShikTransferService : Service() {
             }
         }
         return START_NOT_STICKY
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        engine.disconnectGracefully()
+        TransferProgressStore.cancel("App closed.")
+        stopSelf()
+        super.onTaskRemoved(rootIntent)
     }
 
     private fun startAsForeground(role: TransferRole) {
@@ -194,8 +235,11 @@ class ShikTransferService : Service() {
             this, 0, openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val title = if (role == TransferRole.RECEIVER) "Shik · Receiving" else "Shik · Sending"
-        val description = progress.message.ifBlank { "Keeping your local transfer active." }
+        val title = when (progress.status) {
+            TransferStatus.CONNECTED -> "Shik · Connected"
+            else -> if (role == TransferRole.RECEIVER) "Shik · Receiving" else "Shik · Sending"
+        }
+        val description = progress.message.ifBlank { "Keeping your local Shik connection active." }
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(if (role == TransferRole.RECEIVER) android.R.drawable.stat_sys_download else android.R.drawable.stat_sys_upload)
             .setContentTitle(title)
@@ -205,7 +249,11 @@ class ShikTransferService : Service() {
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setOngoing(progress.status !in setOf(TransferStatus.COMPLETED, TransferStatus.FAILED, TransferStatus.CANCELLED))
             .setOnlyAlertOnce(true)
-            .setProgress(100, progress.percent, progress.totalBytes <= 0L && progress.status !in setOf(TransferStatus.COMPLETED, TransferStatus.FAILED))
+            .setProgress(
+                100,
+                progress.percent,
+                progress.totalBytes <= 0L && progress.status == TransferStatus.CONNECTING
+            )
             .build()
     }
 
@@ -220,7 +268,11 @@ class ShikTransferService : Service() {
     }
 
     override fun onDestroy() {
-        engine.cancel()
+        if (wifiReceiverRegistered) {
+            runCatching { unregisterReceiver(wifiStateReceiver) }
+            wifiReceiverRegistered = false
+        }
+        engine.disconnectGracefully()
         activeNonce?.let { nonce ->
             ReceiverServiceKeyStore.clearIfMatches(nonce)
             ReceiverSessionRegistry.clearIfMatches(nonce)

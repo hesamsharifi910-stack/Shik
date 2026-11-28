@@ -46,38 +46,91 @@ class TransferQueueAndProgressTest {
         assertEquals(TransferItemStatus.CANCELLED, TransferProgressStore.state.value.items[1].status)
 
         // Poll first item and request active abort
-        val first = SenderTransferQueue.pollNextQueuedOrClose()
+        val first = SenderTransferQueue.pollNextQueued()
         assertNotNull(first)
         assertEquals(items[0].id, first?.id)
         val cancelActive = SenderTransferQueue.cancelItem(items[0].id)
         assertEquals(SenderTransferQueue.CancelResult.ABORTING_ACTIVE, cancelActive)
         assertTrue(first!!.cancelRequested.get())
 
-        // Queue is now empty -> pollNextQueuedOrClose atomically closes session
-        assertNull(SenderTransferQueue.pollNextQueuedOrClose())
+        // Queue is empty, yet persistent session remains active until explicitly closed
+        assertNull(SenderTransferQueue.pollNextQueued())
+        assertTrue(SenderTransferQueue.isActiveSession())
+
+        SenderTransferQueue.closeAndCleanup()
         assertFalse(SenderTransferQueue.isActiveSession())
     }
 
     @Test
-    fun progressStoreTracksPerItemAndOverallPercentage() {
+    fun awaitNextQueuedWakesOnClose() {
+        SenderTransferQueue.initSession(
+            nonceBase64 = "nonce-2",
+            initialPrepared = emptyList()
+        )
+        assertTrue(SenderTransferQueue.isActiveSession())
+        assertFalse(SenderTransferQueue.hasPendingOutgoing())
+
+        var aborted = false
+        val waiterThread = Thread {
+            val polled = SenderTransferQueue.awaitNextQueued { aborted }
+            assertNull(polled)
+        }
+        waiterThread.start()
+        Thread.sleep(60L)
+        aborted = true
+        SenderTransferQueue.notifyStateChanged()
+        waiterThread.join(1500L)
+        assertFalse(waiterThread.isAlive)
+    }
+
+    @Test
+    fun progressStoreTracksBidirectionalPerItemAndOverallPercentage() {
         TransferProgressStore.begin(
             role = TransferRole.SENDER,
             peerName = "Ali",
-            status = TransferStatus.TRANSFERRING,
+            status = TransferStatus.AUTHENTICATING,
             peerProfile = PeerProfileInfo(name = "Ali", presetAvatarId = "emerald")
         )
-        val item1 = TransferItemProgress("1", "photo.jpg", "MEDIA", totalBytes = 1000L)
-        val item2 = TransferItemProgress("2", "doc.pdf", "FILE", totalBytes = 3000L)
-        TransferProgressStore.setItems(listOf(item1, item2))
+        TransferProgressStore.connected(
+            peerProfile = PeerProfileInfo(name = "Ali", presetAvatarId = "emerald")
+        )
+        assertEquals(TransferStatus.CONNECTED, TransferProgressStore.state.value.status)
+        assertTrue(TransferProgressStore.state.value.isSessionActive)
 
-        TransferProgressStore.markItemTransferring("1", "photo.jpg")
-        TransferProgressStore.updateItemProgress("1", itemTransferredBytes = 500L, overallTransferredBytes = 500L, speedBytesPerSecond = 500L, etaSeconds = 7L)
+        val outgoing = TransferItemProgress(
+            id = "out-1",
+            name = "photo.jpg",
+            wireType = "MEDIA",
+            totalBytes = 1000L,
+            direction = TransferDirection.OUTGOING
+        )
+        val incoming = TransferItemProgress(
+            id = "in-1",
+            name = "doc.pdf",
+            wireType = "FILE",
+            totalBytes = 3000L,
+            status = TransferItemStatus.TRANSFERRING,
+            direction = TransferDirection.INCOMING
+        )
+        TransferProgressStore.setItems(listOf(outgoing))
+        TransferProgressStore.upsertIncomingItem(incoming)
+
+        TransferProgressStore.markItemTransferring("out-1", "photo.jpg")
+        TransferProgressStore.updateItemProgress(
+            itemId = "out-1",
+            itemTransferredBytes = 500L,
+            speedBytesPerSecond = 500L,
+            etaSeconds = 7L
+        )
         assertEquals(50, TransferProgressStore.state.value.items[0].percent)
         assertEquals(12, TransferProgressStore.state.value.percent)
 
-        TransferProgressStore.markItemCompleted("1")
-        assertEquals(100, TransferProgressStore.state.value.items[0].percent)
-        assertEquals(1, TransferProgressStore.state.value.completedFiles)
-        assertEquals(1000L, TransferProgressStore.state.value.transferredBytes)
+        TransferProgressStore.markItemCompleted("out-1")
+        TransferProgressStore.markItemCompleted("in-1")
+        TransferProgressStore.refreshIdleState()
+        assertEquals(TransferStatus.CONNECTED, TransferProgressStore.state.value.status)
+        assertEquals(100, TransferProgressStore.state.value.percent)
+        assertEquals(2, TransferProgressStore.state.value.completedFiles)
+        assertEquals(4000L, TransferProgressStore.state.value.transferredBytes)
     }
 }

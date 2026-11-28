@@ -2,12 +2,18 @@ package com.shik.app.content
 
 import android.net.Uri
 
-/** Lightweight Coil cache key for lazy, cached app icon loading. */
+/** Lightweight Coil cache keys for lazy, cached app icons and audio cover art. */
 data class AppIconRef(val packageName: String)
 
-/** The five content classes exposed by the Shik picker. */
+data class AudioCoverRef(
+    val uri: Uri?,
+    val filePath: String? = null,
+    val albumId: Long? = null
+)
+
+/** The six content classes exposed by the Shik picker. */
 enum class ShikContentType {
-    APP, PHOTO, VIDEO, FILE, CONTACT
+    APP, PHOTO, VIDEO, MUSIC, FILE, CONTACT
 }
 
 enum class ShikFileGroup(val key: String) {
@@ -37,7 +43,21 @@ data class ShikContentItem(
     val fileGroup: ShikFileGroup? = null,
     val packageName: String? = null,
     val isSystemApp: Boolean = false,
+    val albumId: Long? = null,
+    val artist: String = "",
     val contact: ShikContactRecord? = null
+)
+
+/** Folder or file node inside the directory-browsing Files manager. */
+data class DirectoryEntry(
+    val id: String,
+    val name: String,
+    val path: String,
+    val isDirectory: Boolean,
+    val sizeBytes: Long,
+    val lastModifiedSeconds: Long,
+    val childCount: Int = 0,
+    val contentItem: ShikContentItem? = null
 )
 
 fun formatByteSize(bytes: Long): String {

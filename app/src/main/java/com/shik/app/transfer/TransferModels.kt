@@ -4,11 +4,13 @@ import android.net.Uri
 
 /** User-visible status for sender and receiver screens. */
 enum class TransferStatus {
-    IDLE, PREPARING, WAITING, CONNECTING, AUTHENTICATING, TRANSFERRING,
+    IDLE, PREPARING, WAITING, CONNECTING, AUTHENTICATING, CONNECTED, TRANSFERRING,
     PROCESSING, COMPLETED, FAILED, CANCELLED
 }
 
 enum class TransferRole { SENDER, RECEIVER }
+
+enum class TransferDirection { OUTGOING, INCOMING }
 
 enum class TransferItemStatus {
     QUEUED, TRANSFERRING, COMPLETED, CANCELLED, FAILED
@@ -52,6 +54,7 @@ data class TransferItemProgress(
     val totalBytes: Long,
     val transferredBytes: Long = 0L,
     val status: TransferItemStatus = TransferItemStatus.QUEUED,
+    val direction: TransferDirection = TransferDirection.OUTGOING,
     val receivedFile: ReceivedFile? = null
 ) {
     val percent: Int
@@ -78,12 +81,21 @@ data class TransferProgress(
     val receivedFiles: List<ReceivedFile> = emptyList(),
     val listeningPort: Int = 0,
     val listeningNonce: String = "",
+    val sessionConnectedAtMillis: Long = 0L,
     val updatedAtMillis: Long = System.currentTimeMillis()
 ) {
     val percent: Int
         get() = if (totalBytes <= 0L) {
             if (status == TransferStatus.COMPLETED) 100 else 0
         } else ((transferredBytes.coerceAtMost(totalBytes) * 100.0) / totalBytes).toInt().coerceIn(0, 100)
+
+    val isSessionActive: Boolean
+        get() = status in setOf(
+            TransferStatus.AUTHENTICATING,
+            TransferStatus.CONNECTED,
+            TransferStatus.TRANSFERRING,
+            TransferStatus.PROCESSING
+        )
 }
 
 data class WireTransferItem(
