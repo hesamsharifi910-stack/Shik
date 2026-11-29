@@ -199,7 +199,7 @@ fun EditProfileScreen(
                                 .size(108.dp)
                                 .shadow(8.dp, CircleShape)
                                 .clip(CircleShape)
-                                .background(Color.White)
+                                .background(ShikColors.SurfaceCard)
                                 .clickable(enabled = !processingPhoto) {
                                     photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                                 }
@@ -335,7 +335,7 @@ fun EditProfileScreen(
 
                     Surface(
                         shape = RoundedCornerShape(12.dp),
-                        color = if (hasExistingPassword) Color(0xFFE7F7EF) else Color(0xFFFFF3E0)
+                        color = if (hasExistingPassword) ShikColors.SuccessTint else ShikColors.WarningTint
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
@@ -345,7 +345,7 @@ fun EditProfileScreen(
                             Icon(
                                 imageVector = Icons.Outlined.CheckCircle,
                                 contentDescription = null,
-                                tint = if (hasExistingPassword) Color(0xFF168653) else Color(0xFFB26A00),
+                                tint = if (hasExistingPassword) ShikColors.SuccessGreen else ShikColors.WarningText,
                                 modifier = Modifier.size(18.dp)
                             )
                             Text(
@@ -355,7 +355,7 @@ fun EditProfileScreen(
                                     shikString("هنوز رمز اتصال معتبری تنظیم نشده است (حداقل ۸ نویسه لازم است).", "No valid password set yet (minimum 8 characters required).")
                                 },
                                 style = MaterialTheme.typography.bodySmall,
-                                color = if (hasExistingPassword) Color(0xFF136840) else Color(0xFF8A5300)
+                                color = if (hasExistingPassword) ShikColors.SuccessGreen else ShikColors.WarningText
                             )
                         }
                     }
@@ -459,7 +459,7 @@ fun EditProfileScreen(
 
             // Bottom Save Bar
             Surface(
-                color = Color.White.copy(alpha = 0.92f),
+                color = ShikColors.SurfaceElevated.copy(alpha = 0.96f),
                 shadowElevation = 8.dp
             ) {
                 Row(
@@ -546,7 +546,7 @@ private fun LanguageChoiceChip(
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(14.dp),
         shadowElevation = if (selected) 3.dp else 1.dp,
-        color = if (selected) Color(0xFFE0ECFF) else Color.White.copy(alpha = 0.88f)
+        color = if (selected) ShikColors.SurfaceSelected else ShikColors.SurfaceCard.copy(alpha = 0.92f)
     ) {
         Box(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),

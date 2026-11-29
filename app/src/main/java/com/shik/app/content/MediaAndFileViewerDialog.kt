@@ -3,22 +3,17 @@
 package com.shik.app.content
 
 import android.content.Intent
-import android.graphics.Bitmap
-import android.graphics.pdf.PdfRenderer
 import android.net.Uri
-import android.os.ParcelFileDescriptor
-import androidx.compose.foundation.Image
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -27,7 +22,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -36,17 +30,22 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Contacts
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.InsertDriveFile
 import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Save
+import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -56,33 +55,39 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
@@ -92,18 +97,19 @@ import java.io.File
 import java.io.FileInputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private enum class ViewerMode {
-    IMAGE, VIDEO, AUDIO, PDF, TEXT, CONTACT, FALLBACK
+    IMAGE, VIDEO, AUDIO, PDF, ZIP, TEXT, CONTACT, FALLBACK
 }
 
 @Composable
 fun MediaAndFileViewerDialog(
     item: ShikContentItem,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    allowEditing: Boolean = true,
+    onFileSaved: () -> Unit = {}
 ) {
     val mode = remember(item) { resolveViewerMode(item) }
     val darkChrome = mode == ViewerMode.IMAGE || mode == ViewerMode.VIDEO
@@ -172,8 +178,23 @@ fun MediaAndFileViewerDialog(
                     ViewerMode.IMAGE -> ImageViewerContent(item)
                     ViewerMode.VIDEO -> VideoPlayerContent(item)
                     ViewerMode.AUDIO -> AudioPlayerContent(item)
-                    ViewerMode.PDF -> PdfViewerContent(item)
-                    ViewerMode.TEXT -> TextViewerContent(item)
+                    ViewerMode.PDF -> PdfViewerAndEditor(
+                        item = item,
+                        allowEditing = allowEditing,
+                        onSaved = onFileSaved,
+                        onFallback = { err -> FallbackViewerContent(item, err) }
+                    )
+                    ViewerMode.ZIP -> ZipArchiveViewerAndEditor(
+                        item = item,
+                        allowEditing = allowEditing,
+                        onSaved = onFileSaved,
+                        onFallback = { err -> FallbackViewerContent(item, err) }
+                    )
+                    ViewerMode.TEXT -> TextViewerAndEditorContent(
+                        item = item,
+                        allowEditing = allowEditing,
+                        onSaved = onFileSaved
+                    )
                     ViewerMode.CONTACT -> ContactViewerContent(item)
                     ViewerMode.FALLBACK -> FallbackViewerContent(item)
                 }
@@ -191,9 +212,19 @@ private fun resolveViewerMode(item: ShikContentItem): ViewerMode {
         item.type == ShikContentType.VIDEO || mime.startsWith("video/") || ext in VIDEO_EXTENSIONS -> ViewerMode.VIDEO
         item.type == ShikContentType.MUSIC || mime.startsWith("audio/") || ext in AUDIO_EXTENSIONS -> ViewerMode.AUDIO
         mime == "application/pdf" || ext == "pdf" -> ViewerMode.PDF
+        mime == "application/zip" || mime == "application/x-zip-compressed" || ext == "zip" -> ViewerMode.ZIP
         mime.startsWith("text/") || ext in TEXT_EXTENSIONS -> ViewerMode.TEXT
         else -> ViewerMode.FALLBACK
     }
+}
+
+private fun buildUniversalExoPlayer(context: android.content.Context): ExoPlayer {
+    val extractorsFactory = DefaultExtractorsFactory()
+        .setConstantBitrateSeekingEnabled(true)
+    val mediaSourceFactory = DefaultMediaSourceFactory(context, extractorsFactory)
+    return ExoPlayer.Builder(context)
+        .setMediaSourceFactory(mediaSourceFactory)
+        .build()
 }
 
 @Composable
@@ -250,19 +281,35 @@ private fun ImageViewerContent(item: ShikContentItem) {
 private fun VideoPlayerContent(item: ShikContentItem) {
     val context = LocalContext.current
     val mediaUri = remember(item) { resolveItemUri(item) }
+    var playbackError by remember(item.id) { mutableStateOf<String?>(null) }
+
     if (mediaUri == null) {
         FallbackViewerContent(item)
         return
     }
+    if (playbackError != null) {
+        FallbackViewerContent(item, playbackError)
+        return
+    }
+
     val exoPlayer = remember(mediaUri) {
-        ExoPlayer.Builder(context).build().apply {
+        buildUniversalExoPlayer(context).apply {
             setMediaItem(MediaItem.fromUri(mediaUri))
             prepare()
             playWhenReady = true
         }
     }
     DisposableEffect(exoPlayer) {
-        onDispose { exoPlayer.release() }
+        val listener = object : Player.Listener {
+            override fun onPlayerError(error: PlaybackException) {
+                playbackError = error.localizedMessage ?: "Unsupported video stream."
+            }
+        }
+        exoPlayer.addListener(listener)
+        onDispose {
+            exoPlayer.removeListener(listener)
+            exoPlayer.release()
+        }
     }
 
     AndroidView(
@@ -285,13 +332,19 @@ private fun VideoPlayerContent(item: ShikContentItem) {
 private fun AudioPlayerContent(item: ShikContentItem) {
     val context = LocalContext.current
     val mediaUri = remember(item) { resolveItemUri(item) }
+    var playbackError by remember(item.id) { mutableStateOf<String?>(null) }
+
     if (mediaUri == null) {
         FallbackViewerContent(item)
         return
     }
+    if (playbackError != null) {
+        FallbackViewerContent(item, playbackError)
+        return
+    }
 
     val exoPlayer = remember(mediaUri) {
-        ExoPlayer.Builder(context).build().apply {
+        buildUniversalExoPlayer(context).apply {
             setMediaItem(MediaItem.fromUri(mediaUri))
             prepare()
             playWhenReady = true
@@ -307,9 +360,14 @@ private fun AudioPlayerContent(item: ShikContentItem) {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
             }
+
             override fun onPlaybackStateChanged(playbackState: Int) {
                 val playerDur = exoPlayer.duration
                 if (playerDur > 0L) durationMs = playerDur
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                playbackError = error.localizedMessage ?: "Unsupported audio format."
             }
         }
         exoPlayer.addListener(listener)
@@ -338,7 +396,7 @@ private fun AudioPlayerContent(item: ShikContentItem) {
         Surface(
             modifier = Modifier.size(220.dp),
             shape = RoundedCornerShape(32.dp),
-            color = Color.White,
+            color = ShikColors.SurfaceCard,
             shadowElevation = 10.dp
         ) {
             val coverRequest = remember(item.id, item.uri, item.filePath, item.albumId) {
@@ -433,124 +491,24 @@ private fun AudioPlayerContent(item: ShikContentItem) {
 }
 
 @Composable
-private fun PdfViewerContent(item: ShikContentItem) {
-    val context = LocalContext.current
-    var pageCount by remember { mutableIntStateOf(0) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
-    var pfd by remember { mutableStateOf<ParcelFileDescriptor?>(null) }
-    var renderer by remember { mutableStateOf<PdfRenderer?>(null) }
-    val renderMutex = remember { Mutex() }
-
-    LaunchedEffect(item.id) {
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val fd = item.filePath?.let { ParcelFileDescriptor.open(File(it), ParcelFileDescriptor.MODE_READ_ONLY) }
-                    ?: item.uri?.let { context.contentResolver.openFileDescriptor(it, "r") }
-                    ?: throw IllegalStateException("Cannot open PDF file.")
-                val pdfRenderer = PdfRenderer(fd)
-                pfd = fd
-                renderer = pdfRenderer
-                pageCount = pdfRenderer.pageCount
-            }.onFailure { err ->
-                errorMessage = err.localizedMessage ?: "Unable to render PDF."
-            }
-        }
-    }
-
-    DisposableEffect(item.id) {
-        onDispose {
-            runCatching { renderer?.close() }
-            runCatching { pfd?.close() }
-            renderer = null
-            pfd = null
-        }
-    }
-
-    if (errorMessage != null) {
-        FallbackViewerContent(item, errorMessage)
-        return
-    }
-    if (renderer == null) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator(color = ShikColors.RoyalBlue)
-        }
-        return
-    }
-
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(14.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        items(pageCount) { pageIndex ->
-            PdfPageCard(
-                renderer = renderer!!,
-                pageIndex = pageIndex,
-                mutex = renderMutex
-            )
-        }
-    }
-}
-
-@Composable
-private fun PdfPageCard(
-    renderer: PdfRenderer,
-    pageIndex: Int,
-    mutex: Mutex
+private fun TextViewerAndEditorContent(
+    item: ShikContentItem,
+    allowEditing: Boolean,
+    onSaved: () -> Unit
 ) {
-    var bitmap by remember(pageIndex) { mutableStateOf<Bitmap?>(null) }
-
-    LaunchedEffect(renderer, pageIndex) {
-        withContext(Dispatchers.IO) {
-            mutex.withLock {
-                runCatching {
-                    renderer.openPage(pageIndex).use { page ->
-                        val targetWidth = 1080
-                        val scale = targetWidth.toFloat() / page.width.coerceAtLeast(1)
-                        val targetHeight = (page.height * scale).toInt().coerceIn(200, 2400)
-                        val bmp = Bitmap.createBitmap(targetWidth, targetHeight, Bitmap.Config.ARGB_8888)
-                        bmp.eraseColor(android.graphics.Color.WHITE)
-                        page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                        bitmap = bmp
-                    }
-                }
-            }
-        }
-    }
-
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        color = Color.White,
-        shadowElevation = 4.dp
-    ) {
-        val currentBmp = bitmap
-        if (currentBmp != null) {
-            Image(
-                bitmap = currentBmp.asImageBitmap(),
-                contentDescription = "Page ${pageIndex + 1}",
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(currentBmp.width.toFloat() / currentBmp.height.coerceAtLeast(1)),
-                contentScale = ContentScale.Fit
-            )
-        } else {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(260.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                CircularProgressIndicator(modifier = Modifier.size(28.dp), color = ShikColors.RoyalBlue)
-            }
-        }
-    }
-}
-
-@Composable
-private fun TextViewerContent(item: ShikContentItem) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val isPersian = shikString("fa", "en") == "fa"
+    val isMarkdown = remember(item.name) {
+        val ext = item.name.substringAfterLast('.', "").lowercase()
+        ext == "md" || ext == "markdown"
+    }
+
     var textContent by remember(item.id) { mutableStateOf<String?>(null) }
+    var draftContent by remember(item.id) { mutableStateOf("") }
+    var isEditMode by remember(item.id) { mutableStateOf(false) }
+    var renderMarkdown by remember(item.id) { mutableStateOf(isMarkdown) }
+    var saving by remember { mutableStateOf(false) }
     var loadError by remember(item.id) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(item.id) {
@@ -560,7 +518,7 @@ private fun TextViewerContent(item: ShikContentItem) {
                     ?: item.uri?.let { context.contentResolver.openInputStream(it) }
                     ?: throw IllegalStateException("File cannot be read.")
                 stream.use { input ->
-                    val maxBytes = 512 * 1024
+                    val maxBytes = 1024 * 1024
                     val buffer = ByteArray(maxBytes)
                     var total = 0
                     while (total < maxBytes) {
@@ -570,8 +528,10 @@ private fun TextViewerContent(item: ShikContentItem) {
                     }
                     String(buffer, 0, total, Charsets.UTF_8)
                 }
-            }.onSuccess { textContent = it }
-                .onFailure { loadError = it.localizedMessage ?: "Failed to read text." }
+            }.onSuccess { loaded ->
+                textContent = loaded
+                draftContent = loaded
+            }.onFailure { loadError = it.localizedMessage ?: "Failed to read text." }
         }
     }
 
@@ -580,24 +540,219 @@ private fun TextViewerContent(item: ShikContentItem) {
         textContent == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             CircularProgressIndicator(color = ShikColors.RoyalBlue)
         }
-        else -> Surface(
+        else -> Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 14.dp, vertical = 8.dp),
-            shape = RoundedCornerShape(20.dp),
-            color = Color.White,
-            shadowElevation = 2.dp
+                .padding(horizontal = 14.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            SelectionContainer {
-                Text(
-                    text = textContent.orEmpty().ifEmpty { shikString("فایل خالی است.", "File is empty.") },
-                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                    color = ShikColors.TextPrimary,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .padding(16.dp)
-                )
+            if (allowEditing || isMarkdown) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (isMarkdown && !isEditMode) {
+                        OutlinedButton(
+                            onClick = { renderMarkdown = !renderMarkdown },
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("markdown_preview_toggle"),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Icon(Icons.Outlined.Visibility, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.size(6.dp))
+                            Text(if (renderMarkdown) shikString("متن خام", "Raw text") else shikString("نمایش Markdown", "Formatted"))
+                        }
+                    }
+
+                    if (allowEditing) {
+                        OutlinedButton(
+                            enabled = !saving,
+                            onClick = {
+                                if (isEditMode) {
+                                    draftContent = textContent.orEmpty()
+                                }
+                                isEditMode = !isEditMode
+                            },
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("text_edit_toggle_button"),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.size(6.dp))
+                            Text(if (isEditMode) shikString("لغو", "Cancel") else shikString("ویرایش", "Edit"))
+                        }
+
+                        if (isEditMode) {
+                            Spacer(Modifier.weight(1f))
+                            Button(
+                                enabled = !saving,
+                                onClick = {
+                                    saving = true
+                                    scope.launch {
+                                        val res = withContext(Dispatchers.IO) {
+                                            FileManagerRepository.writeTextToItem(context, item, draftContent)
+                                        }
+                                        saving = false
+                                        res.onSuccess {
+                                            textContent = draftContent
+                                            isEditMode = false
+                                            onSaved()
+                                            Toast.makeText(
+                                                context,
+                                                if (isPersian) "تغییرات ذخیره شد." else "File saved.",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }.onFailure { err ->
+                                            Toast.makeText(
+                                                context,
+                                                err.localizedMessage ?: "Failed to save file.",
+                                                Toast.LENGTH_LONG
+                                            ).show()
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("text_save_button"),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = ShikColors.RoyalBlue)
+                            ) {
+                                Icon(Icons.Outlined.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.size(6.dp))
+                                Text(if (saving) shikString("ذخیره…", "Saving…") else shikString("ذخیره", "Save"))
+                            }
+                        }
+                    }
+                }
+            }
+
+            Surface(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                color = ShikColors.SurfaceCard,
+                shadowElevation = 2.dp
+            ) {
+                if (isEditMode) {
+                    OutlinedTextField(
+                        value = draftContent,
+                        onValueChange = { draftContent = it },
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(8.dp)
+                            .testTag("text_editor_field"),
+                        textStyle = MaterialTheme.typography.bodySmall.copy(
+                            fontFamily = if (isMarkdown) FontFamily.Default else FontFamily.Monospace
+                        )
+                    )
+                } else {
+                    val displayed = textContent.orEmpty()
+                    SelectionContainer {
+                        if (isMarkdown && renderMarkdown && displayed.isNotBlank()) {
+                            Text(
+                                text = remember(displayed) { formatSimpleMarkdown(displayed) },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = ShikColors.TextPrimary,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(16.dp)
+                            )
+                        } else {
+                            Text(
+                                text = displayed.ifEmpty { shikString("فایل خالی است.", "File is empty.") },
+                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                color = ShikColors.TextPrimary,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(16.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun formatSimpleMarkdown(raw: String): AnnotatedString = buildAnnotatedString {
+    val lines = raw.lines()
+    lines.forEachIndexed { idx, line ->
+        val trimmed = line.trimStart()
+        when {
+            trimmed.startsWith("### ") -> {
+                pushStyle(SpanStyle(fontWeight = FontWeight.Bold, fontSize = 16.sp, color = ShikColors.DeepBlue))
+                append(trimmed.removePrefix("### "))
+                pop()
+            }
+            trimmed.startsWith("## ") -> {
+                pushStyle(SpanStyle(fontWeight = FontWeight.Bold, fontSize = 18.sp, color = ShikColors.DeepBlue))
+                append(trimmed.removePrefix("## "))
+                pop()
+            }
+            trimmed.startsWith("# ") -> {
+                pushStyle(SpanStyle(fontWeight = FontWeight.ExtraBold, fontSize = 21.sp, color = ShikColors.RoyalBlue))
+                append(trimmed.removePrefix("# "))
+                pop()
+            }
+            trimmed.startsWith("- ") || trimmed.startsWith("* ") -> {
+                append("• ")
+                appendInlineMarkdown(trimmed.drop(2))
+            }
+            trimmed.startsWith("> ") -> {
+                pushStyle(SpanStyle(fontStyle = FontStyle.Italic, color = ShikColors.TextSecondary))
+                append("│ ")
+                appendInlineMarkdown(trimmed.removePrefix("> "))
+                pop()
+            }
+            else -> appendInlineMarkdown(line)
+        }
+        if (idx < lines.lastIndex) append('\n')
+    }
+}
+
+private fun AnnotatedString.Builder.appendInlineMarkdown(line: String) {
+    var i = 0
+    while (i < line.length) {
+        when {
+            line.startsWith("**", i) -> {
+                val close = line.indexOf("**", i + 2)
+                if (close > i + 2) {
+                    pushStyle(SpanStyle(fontWeight = FontWeight.Bold))
+                    append(line.substring(i + 2, close))
+                    pop()
+                    i = close + 2
+                } else {
+                    append(line[i])
+                    i++
+                }
+            }
+            line[i] == '`' -> {
+                val close = line.indexOf('`', i + 1)
+                if (close > i + 1) {
+                    pushStyle(SpanStyle(fontFamily = FontFamily.Monospace, background = ShikColors.SurfaceTint))
+                    append(line.substring(i + 1, close))
+                    pop()
+                    i = close + 1
+                } else {
+                    append(line[i])
+                    i++
+                }
+            }
+            line[i] == '*' -> {
+                val close = line.indexOf('*', i + 1)
+                if (close > i + 1) {
+                    pushStyle(SpanStyle(fontStyle = FontStyle.Italic))
+                    append(line.substring(i + 1, close))
+                    pop()
+                    i = close + 1
+                } else {
+                    append(line[i])
+                    i++
+                }
+            }
+            else -> {
+                append(line[i])
+                i++
             }
         }
     }
@@ -616,7 +771,7 @@ private fun ContactViewerContent(item: ShikContentItem) {
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(26.dp),
-            color = Color.White,
+            color = ShikColors.SurfaceCard,
             shadowElevation = 6.dp
         ) {
             Column(
@@ -624,7 +779,7 @@ private fun ContactViewerContent(item: ShikContentItem) {
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Surface(shape = CircleShape, color = Color(0xFFE7F2FF), modifier = Modifier.size(64.dp)) {
+                Surface(shape = CircleShape, color = ShikColors.SurfaceTint, modifier = Modifier.size(64.dp)) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(Icons.Outlined.Contacts, contentDescription = null, tint = ShikColors.RoyalBlue, modifier = Modifier.size(32.dp))
                     }
@@ -659,7 +814,7 @@ private fun FallbackViewerContent(item: ShikContentItem, customNote: String? = n
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(26.dp),
-            color = Color.White,
+            color = ShikColors.SurfaceCard,
             shadowElevation = 6.dp
         ) {
             Column(
@@ -716,6 +871,6 @@ private fun resolveItemUri(item: ShikContentItem): Uri? =
     item.uri ?: item.filePath?.let { path -> Uri.fromFile(File(path)) }
 
 private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif")
-private val VIDEO_EXTENSIONS = setOf("mp4", "mkv", "webm", "3gp", "mov", "avi", "m4v")
-private val AUDIO_EXTENSIONS = setOf("mp3", "m4a", "wav", "flac", "ogg", "aac", "wma", "opus")
-private val TEXT_EXTENSIONS = setOf("txt", "log", "md", "csv", "json", "xml", "yml", "yaml", "vcf", "kt", "java", "py", "js", "html", "css", "ini", "conf")
+private val VIDEO_EXTENSIONS = setOf("mp4", "mkv", "webm", "3gp", "mov", "avi", "m4v", "flv", "ts")
+private val AUDIO_EXTENSIONS = setOf("mp3", "m4a", "wav", "flac", "ogg", "aac", "wma", "opus", "amr", "mid", "aiff")
+private val TEXT_EXTENSIONS = setOf("txt", "log", "md", "markdown", "csv", "json", "xml", "yml", "yaml", "vcf", "kt", "java", "py", "js", "html", "css", "ini", "conf")

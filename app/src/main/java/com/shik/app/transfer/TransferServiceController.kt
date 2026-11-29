@@ -15,7 +15,9 @@ object TransferServiceController {
         expiresAtMillis: Long,
         peerName: String,
         localAvatarId: String = "blue",
-        localPhotoUri: String? = null
+        localPhotoUri: String? = null,
+        activeRouteLabel: String = "",
+        measuredLinkMbps: Int = 0
     ) {
         require(sessionKey.size == 32)
         ReceiverServiceKeyStore.set(nonce, sessionKey)
@@ -28,6 +30,8 @@ object TransferServiceController {
             putExtra(ShikTransferService.EXTRA_PEER_NAME, peerName)
             putExtra(ShikTransferService.EXTRA_LOCAL_AVATAR_ID, localAvatarId)
             putExtra(ShikTransferService.EXTRA_LOCAL_PHOTO_URI, localPhotoUri.orEmpty())
+            putExtra(ShikTransferService.EXTRA_ROUTE_LABEL, activeRouteLabel)
+            putExtra(ShikTransferService.EXTRA_LINK_MBPS, measuredLinkMbps)
         }
         try {
             ContextCompat.startForegroundService(context, intent)
@@ -51,7 +55,9 @@ object TransferServiceController {
         peerAvatarId: String = "blue",
         senderName: String = "Shik",
         senderAvatarId: String = "blue",
-        senderPhotoUri: String? = null
+        senderPhotoUri: String? = null,
+        activeRouteLabel: String = "",
+        measuredLinkMbps: Int = 0
     ) {
         require(sessionKey.size == 32)
         SenderSessionStore.set(nonce, sessionKey, expiresAtMillis)
@@ -66,6 +72,8 @@ object TransferServiceController {
             putExtra(ShikTransferService.EXTRA_LOCAL_USER_NAME, senderName)
             putExtra(ShikTransferService.EXTRA_LOCAL_AVATAR_ID, senderAvatarId)
             putExtra(ShikTransferService.EXTRA_LOCAL_PHOTO_URI, senderPhotoUri.orEmpty())
+            putExtra(ShikTransferService.EXTRA_ROUTE_LABEL, activeRouteLabel)
+            putExtra(ShikTransferService.EXTRA_LINK_MBPS, measuredLinkMbps)
         }
         try {
             ContextCompat.startForegroundService(context, intent)

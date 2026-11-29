@@ -265,9 +265,17 @@ fun CameraQrScannerScreen(onCodeScanned: (String) -> Unit, onBack: () -> Unit) {
                                         }
                                     }
                                 }
+                                val cameraSelector = when {
+                                    provider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA) -> CameraSelector.DEFAULT_BACK_CAMERA
+                                    provider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA) -> CameraSelector.DEFAULT_FRONT_CAMERA
+                                    else -> throw IllegalStateException(
+                                        if (isPersian) "دوربینی روی این دستگاه در دسترس نیست."
+                                        else "No usable camera found on this device."
+                                    )
+                                }
                                 val camera = provider.bindToLifecycle(
                                     lifecycleOwner,
-                                    CameraSelector.DEFAULT_BACK_CAMERA,
+                                    cameraSelector,
                                     preview,
                                     analysis
                                 )

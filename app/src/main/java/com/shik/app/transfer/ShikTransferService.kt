@@ -83,6 +83,8 @@ class ShikTransferService : Service() {
                 val peer = intent.getStringExtra(EXTRA_PEER_NAME).orEmpty()
                 val localAvatarId = intent.getStringExtra(EXTRA_LOCAL_AVATAR_ID).orEmpty().ifBlank { "blue" }
                 val localPhotoUri = intent.getStringExtra(EXTRA_LOCAL_PHOTO_URI)?.takeIf { it.isNotBlank() }
+                val routeLabel = intent.getStringExtra(EXTRA_ROUTE_LABEL).orEmpty()
+                val linkMbps = intent.getIntExtra(EXTRA_LINK_MBPS, 0).coerceAtLeast(0)
                 activeNonce = nonce
                 val serviceStartId = startId
                 worker.execute {
@@ -94,7 +96,9 @@ class ShikTransferService : Service() {
                             expiresAtMillis = expiry,
                             localName = peer,
                             localAvatarId = localAvatarId,
-                            localPhotoUri = localPhotoUri
+                            localPhotoUri = localPhotoUri,
+                            activeRouteLabel = routeLabel,
+                            measuredLinkMbps = linkMbps
                         )
                     } catch (error: Throwable) {
                         if (TransferProgressStore.state.value.status !in setOf(
@@ -126,6 +130,8 @@ class ShikTransferService : Service() {
                 val senderName = intent.getStringExtra(EXTRA_LOCAL_USER_NAME).orEmpty()
                 val senderAvatarId = intent.getStringExtra(EXTRA_LOCAL_AVATAR_ID).orEmpty().ifBlank { "blue" }
                 val senderPhotoUri = intent.getStringExtra(EXTRA_LOCAL_PHOTO_URI)?.takeIf { it.isNotBlank() }
+                val routeLabel = intent.getStringExtra(EXTRA_ROUTE_LABEL).orEmpty()
+                val linkMbps = intent.getIntExtra(EXTRA_LINK_MBPS, 0).coerceAtLeast(0)
                 activeNonce = nonce
                 val serviceStartId = startId
                 worker.execute {
@@ -140,7 +146,9 @@ class ShikTransferService : Service() {
                             peerAvatarId = peerAvatarId,
                             senderName = senderName,
                             senderAvatarId = senderAvatarId,
-                            senderPhotoUri = senderPhotoUri
+                            senderPhotoUri = senderPhotoUri,
+                            activeRouteLabel = routeLabel,
+                            measuredLinkMbps = linkMbps
                         )
                     } catch (error: Throwable) {
                         if (TransferProgressStore.state.value.status !in setOf(
@@ -301,6 +309,8 @@ class ShikTransferService : Service() {
         const val EXTRA_LOCAL_USER_NAME = "local_user_name"
         const val EXTRA_LOCAL_AVATAR_ID = "local_avatar_id"
         const val EXTRA_LOCAL_PHOTO_URI = "local_photo_uri"
+        const val EXTRA_ROUTE_LABEL = "route_label"
+        const val EXTRA_LINK_MBPS = "link_mbps"
         private const val CHANNEL_ID = "shik_transfer_channel"
         private const val NOTIFICATION_ID = 45873
     }

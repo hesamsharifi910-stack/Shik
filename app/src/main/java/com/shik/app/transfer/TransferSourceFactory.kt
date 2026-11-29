@@ -18,7 +18,9 @@ data class PreparedTransferItem(
     val wireType: String,
     val sizeBytes: Long,
     val openStream: () -> InputStream,
-    val cleanup: () -> Unit = {}
+    val cleanup: () -> Unit = {},
+    val sourceUri: Uri? = null,
+    val sourcePath: String? = null
 )
 
 object TransferSourceFactory {
@@ -77,7 +79,8 @@ object TransferSourceFactory {
                 mimeType = "application/vnd.android.package-archive",
                 wireType = "APK",
                 sizeBytes = file.length(),
-                openStream = { FileInputStream(file) }
+                openStream = { FileInputStream(file) },
+                sourcePath = basePath
             )
         }
 
@@ -91,7 +94,9 @@ object TransferSourceFactory {
                     else -> "FILE"
                 },
                 sizeBytes = sourceFile.length(),
-                openStream = { FileInputStream(sourceFile) }
+                openStream = { FileInputStream(sourceFile) },
+                sourceUri = item.uri,
+                sourcePath = sourceFile.absolutePath
             )
         }
 
@@ -108,7 +113,8 @@ object TransferSourceFactory {
                 mimeType = item.mimeType ?: "application/octet-stream",
                 wireType = if (item.type in setOf(ShikContentType.PHOTO, ShikContentType.VIDEO, ShikContentType.MUSIC)) "MEDIA" else "FILE",
                 sizeBytes = size,
-                openStream = { context.contentResolver.openInputStream(uri) ?: throw IllegalStateException("Could not open $uri") }
+                openStream = { context.contentResolver.openInputStream(uri) ?: throw IllegalStateException("Could not open $uri") },
+                sourceUri = uri
             )
         }
 
@@ -125,7 +131,8 @@ object TransferSourceFactory {
             wireType = if (item.type in setOf(ShikContentType.PHOTO, ShikContentType.VIDEO, ShikContentType.MUSIC)) "MEDIA" else "FILE",
             sizeBytes = spool.length(),
             openStream = { FileInputStream(spool) },
-            cleanup = { spool.delete() }
+            cleanup = { spool.delete() },
+            sourceUri = uri
         )
     }
 
@@ -134,7 +141,7 @@ object TransferSourceFactory {
     }.getOrNull() ?: -1L
 
     private fun copyWithLimit(input: InputStream, output: FileOutputStream, maxBytes: Long) {
-        val buffer = ByteArray(64 * 1024)
+        val buffer = ByteArray(262_144)
         try {
             var total = 0L
             while (true) {
@@ -144,7 +151,7 @@ object TransferSourceFactory {
                 require(total <= maxBytes) { "Selected content is larger than the allowed limit." }
                 output.write(buffer, 0, count)
             }
-            output.fd.sync()
+            output.flush()
         } finally {
             buffer.fill(0)
         }

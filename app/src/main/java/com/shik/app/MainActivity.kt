@@ -50,12 +50,14 @@ import com.shik.app.connection.ReceiverWaitScreen
 import com.shik.app.connection.ShikConnectionPayload
 import com.shik.app.connection.ShikNetworkManager
 import com.shik.app.content.ContentPickerScreen
+import com.shik.app.content.FileManagerScreen
 import com.shik.app.content.PICKER_TAB_APPS
-import com.shik.app.content.PICKER_TAB_FILES
 import com.shik.app.content.PendingSelectionStore
+import com.shik.app.data.ShikUserProfile
 import com.shik.app.data.UserPreferencesRepository
 import com.shik.app.home.ShikHomeScreen
 import com.shik.app.onboarding.OnboardingNavGraph
+import com.shik.app.optimization.DeviceOptimizationScreen
 import com.shik.app.profile.EditProfileScreen
 import com.shik.app.transfer.SenderTransferQueue
 import com.shik.app.transfer.TransferProgressScreen
@@ -79,8 +81,14 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         setContent {
-            ShikTheme {
+            val rootProfile by preferencesRepository.profile.collectAsStateWithLifecycle(initialValue = ShikUserProfile())
+            ShikTheme(
+                darkTheme = rootProfile.isDarkMode,
+                reducedMotion = rootProfile.batterySaverEnabled
+            ) {
                 var showEditProfile by remember { mutableStateOf(false) }
+                var showFileManager by remember { mutableStateOf(false) }
+                var showDeviceOptimization by remember { mutableStateOf(false) }
                 var showContentPicker by remember { mutableStateOf(false) }
                 var pickerInitialTab by remember { mutableIntStateOf(PICKER_TAB_APPS) }
                 var isAppendingToActiveTransfer by remember { mutableStateOf(false) }
@@ -135,10 +143,81 @@ class MainActivity : ComponentActivity() {
                     PendingSelectionStore.clear()
                     showConnectionScreen = false
                     showReceiver = false
+                    showFileManager = false
+                    showDeviceOptimization = false
                     showContentPicker = false
                     isAppendingToActiveTransfer = false
                     senderSessionKey?.fill(0)
                     senderSessionKey = null
+                }
+
+                fun launchSenderOnResolvedRoute(
+                    payload: ShikConnectionPayload,
+                    targetHost: String,
+                    targetPort: Int,
+                    routeLabel: String,
+                    linkMbps: Int
+                ) {
+                    connecting = false
+                    if (!CryptoUtils.isFresh(payload)) {
+                        networkManager.disconnectSender()
+                        showConnectionScreen = false
+                        decryptedPayload = null
+                        senderSessionKey?.fill(0)
+                        senderSessionKey = null
+                        scanError = if (currentLanguage == "fa") "اعتبار QR تمام شده است. QR تازه بگیر." else "This QR has expired. Scan a fresh QR."
+                        return
+                    }
+                    val sessionKey = senderSessionKey
+                    if (sessionKey == null) {
+                        networkManager.disconnectSender()
+                        scanError = if (currentLanguage == "fa") "کلید نشست موجود نیست؛ QR را دوباره اسکن کن." else "The transfer session key is missing. Scan the QR again."
+                        return
+                    }
+                    senderSessionKey = null
+                    val expiresAt = payload.issuedAtEpochSeconds * 1000L + 180_000L
+                    runCatching {
+                        TransferProgressStore.begin(
+                            role = TransferRole.SENDER,
+                            peerName = payload.receiverUsername,
+                            status = TransferStatus.PREPARING,
+                            message = if (currentLanguage == "fa") "در حال اتصال و آماده‌سازی…" else "Preparing connection…",
+                            activeRouteLabel = routeLabel,
+                            measuredLinkMbps = linkMbps
+                        )
+                        TransferServiceController.startSender(
+                            context = this@MainActivity,
+                            host = targetHost,
+                            port = targetPort,
+                            nonce = payload.nonce,
+                            sessionKey = sessionKey,
+                            expiresAtMillis = expiresAt,
+                            peerName = payload.receiverUsername,
+                            peerAvatarId = payload.receiverAvatarId,
+                            senderName = currentSenderName,
+                            senderAvatarId = currentSenderAvatarId,
+                            senderPhotoUri = currentSenderPhotoUri,
+                            activeRouteLabel = routeLabel,
+                            measuredLinkMbps = linkMbps
+                        )
+                    }.onSuccess {
+                        showConnectionScreen = true
+                        scannedEnvelope = null
+                        connectionPassword = ""
+                        showConnectPassword = false
+                        senderSessionKey?.fill(0)
+                        senderSessionKey = null
+                        pendingPayload = null
+                        decryptedPayload = null
+                        scanError = null
+                    }.onFailure { serviceError ->
+                        sessionKey.fill(0)
+                        networkManager.disconnectSender()
+                        showConnectionScreen = false
+                        decryptedPayload = null
+                        connectionPassword = ""
+                        scanError = serviceError.localizedMessage ?: "Could not start the transfer service. Enter the connection password again to retry."
+                    }
                 }
 
                 fun startConnection(payload: ShikConnectionPayload) {
@@ -164,89 +243,63 @@ class MainActivity : ComponentActivity() {
                     }
                     connecting = true
                     scanError = null
-                    networkManager.connectSender(
-                        ssid = payload.ssid,
-                        password = payload.wifiPassword,
-                        securityMode = payload.wifiSecurityMode,
-                        onResult = { result ->
-                            connecting = false
-                            result.onSuccess {
-                                if (!CryptoUtils.isFresh(payload)) {
-                                    networkManager.disconnectSender()
-                                    showConnectionScreen = false
-                                    decryptedPayload = null
-                                    senderSessionKey?.fill(0)
-                                    senderSessionKey = null
-                                    scanError = if (currentLanguage == "fa") "اعتبار QR تمام شده است. QR تازه بگیر." else "This QR has expired. Scan a fresh QR."
-                                    return@onSuccess
-                                }
-                                val sessionKey = senderSessionKey
-                                if (sessionKey == null) {
-                                    networkManager.disconnectSender()
-                                    scanError = if (currentLanguage == "fa") "کلید نشست موجود نیست؛ QR را دوباره اسکن کن." else "The transfer session key is missing. Scan the QR again."
-                                    return@onSuccess
-                                }
-                                senderSessionKey = null
-                                val expiresAt = payload.issuedAtEpochSeconds * 1000L + 180_000L
-                                runCatching {
-                                    TransferProgressStore.begin(
-                                        role = TransferRole.SENDER,
-                                        peerName = payload.receiverUsername,
-                                        status = TransferStatus.PREPARING,
-                                        message = if (currentLanguage == "fa") "در حال اتصال و آماده‌سازی…" else "Preparing connection…"
-                                    )
-                                    TransferServiceController.startSender(
-                                        context = this@MainActivity,
-                                        host = payload.ipAddress,
-                                        port = payload.port,
-                                        nonce = payload.nonce,
-                                        sessionKey = sessionKey,
-                                        expiresAtMillis = expiresAt,
-                                        peerName = payload.receiverUsername,
-                                        peerAvatarId = payload.receiverAvatarId,
-                                        senderName = currentSenderName,
-                                        senderAvatarId = currentSenderAvatarId,
-                                        senderPhotoUri = currentSenderPhotoUri
-                                    )
-                                }.onSuccess {
-                                    showConnectionScreen = true
-                                    scannedEnvelope = null
-                                    connectionPassword = ""
-                                    showConnectPassword = false
-                                    senderSessionKey?.fill(0)
-                                    senderSessionKey = null
-                                    pendingPayload = null
-                                    decryptedPayload = null
-                                    scanError = null
-                                }.onFailure { serviceError ->
-                                    sessionKey.fill(0)
-                                    networkManager.disconnectSender()
-                                    showConnectionScreen = false
-                                    decryptedPayload = null
-                                    connectionPassword = ""
-                                    scanError = serviceError.localizedMessage ?: "Could not start the transfer service. Enter the connection password again to retry."
-                                }
-                            }.onFailure { error ->
-                                scanError = error.localizedMessage ?: if (currentLanguage == "fa") "اتصال Wi-Fi ناموفق بود." else "Wi-Fi connection failed."
+                    scope.launch {
+                        val lanHost = payload.lanIpAddress?.takeIf { it.isNotBlank() }
+                        val lanPort = payload.lanPort.takeIf { it in 1..65535 } ?: payload.port
+                        val lanReachable = if (lanHost != null) {
+                            withContext(Dispatchers.IO) {
+                                networkManager.probeLanReachability(lanHost, lanPort)
                             }
-                        },
-                        onConnectionLost = {
-                            val currentStatus = TransferProgressStore.state.value.status
-                            if (TransferProgressStore.state.value.isSessionActive ||
-                                currentStatus in setOf(TransferStatus.PREPARING, TransferStatus.CONNECTING)
-                            ) {
-                                TransferServiceController.stop(this@MainActivity)
-                                TransferProgressStore.fail(
-                                    if (currentLanguage == "fa") "اتصال Wi-Fi قطع شد." else "Wi-Fi connection was lost."
-                                )
-                                Toast.makeText(
-                                    this,
-                                    if (currentLanguage == "fa") "اتصال Wi-Fi قطع شد." else "Wi-Fi connection was lost.",
-                                    Toast.LENGTH_LONG
-                                ).show()
-                            }
+                        } else {
+                            false
                         }
-                    )
+                        if (lanReachable && lanHost != null) {
+                            val linkMbps = maxOf(networkManager.resolveSenderLinkBandwidthMbps(), payload.wifiLinkMbps)
+                            launchSenderOnResolvedRoute(
+                                payload = payload,
+                                targetHost = lanHost,
+                                targetPort = lanPort,
+                                routeLabel = "Wi-Fi LAN",
+                                linkMbps = linkMbps
+                            )
+                            return@launch
+                        }
+
+                        networkManager.connectSender(
+                            ssid = payload.ssid,
+                            password = payload.wifiPassword,
+                            securityMode = payload.wifiSecurityMode,
+                            onResult = { result ->
+                                result.onSuccess {
+                                    val linkMbps = maxOf(networkManager.resolveSenderLinkBandwidthMbps(), payload.wifiLinkMbps)
+                                    launchSenderOnResolvedRoute(
+                                        payload = payload,
+                                        targetHost = payload.ipAddress,
+                                        targetPort = payload.port,
+                                        routeLabel = payload.routeHint.ifBlank { "Wi-Fi Direct / Hotspot" },
+                                        linkMbps = linkMbps
+                                    )
+                                }.onFailure { error ->
+                                    connecting = false
+                                    scanError = error.localizedMessage ?: if (currentLanguage == "fa") "اتصال Wi-Fi ناموفق بود." else "Wi-Fi connection failed."
+                                }
+                            },
+                            onConnectionLost = {
+                                val currentState = TransferProgressStore.state.value
+                                if (currentState.isSessionActive) {
+                                    TransferServiceController.stop(this@MainActivity)
+                                    TransferProgressStore.markPeerDisconnected(
+                                        if (currentLanguage == "fa") "دوست شما اتصال را قطع کرد!" else "Your friend has disconnected the connection!"
+                                    )
+                                } else if (currentState.status in setOf(TransferStatus.PREPARING, TransferStatus.CONNECTING)) {
+                                    TransferServiceController.stop(this@MainActivity)
+                                    TransferProgressStore.fail(
+                                        if (currentLanguage == "fa") "اتصال Wi-Fi قطع شد." else "Wi-Fi connection was lost."
+                                    )
+                                }
+                            }
+                        )
+                    }
                 }
 
                 val nearbyPermissionLauncher = rememberLauncherForActivityResult(
@@ -271,6 +324,8 @@ class MainActivity : ComponentActivity() {
                     val layoutDirection = LocalLayoutDirection.current
                     val activeRoute = when {
                         showEditProfile -> MainScreenRoute.EDIT_PROFILE
+                        showDeviceOptimization -> MainScreenRoute.DEVICE_OPTIMIZATION
+                        showFileManager -> MainScreenRoute.FILE_MANAGER
                         showContentPicker && isAppendingToActiveTransfer -> MainScreenRoute.APPEND_PICKER
                         showContentPicker -> MainScreenRoute.PICKER
                         showReceiver -> MainScreenRoute.RECEIVER
@@ -287,7 +342,8 @@ class MainActivity : ComponentActivity() {
                         transitionSpec = {
                             shikPageTransition(
                                 isForward = targetState.depth >= initialState.depth,
-                                layoutDirection = layoutDirection
+                                layoutDirection = layoutDirection,
+                                reducedMotion = profile.batterySaverEnabled
                             )
                         },
                         contentKey = { it },
@@ -299,6 +355,17 @@ class MainActivity : ComponentActivity() {
                                 repository = preferencesRepository,
                                 onBack = { showEditProfile = false },
                                 onSaved = { showEditProfile = false }
+                            )
+
+                            MainScreenRoute.DEVICE_OPTIMIZATION -> DeviceOptimizationScreen(
+                                profile = profile,
+                                repository = preferencesRepository,
+                                onBack = { showDeviceOptimization = false }
+                            )
+
+                            MainScreenRoute.FILE_MANAGER -> FileManagerScreen(
+                                batterySaverEnabled = profile.batterySaverEnabled,
+                                onBack = { showFileManager = false }
                             )
 
                             MainScreenRoute.PICKER,
@@ -388,11 +455,9 @@ class MainActivity : ComponentActivity() {
                                     showContentPicker = true
                                 },
                                 onReceiveClick = { showReceiver = true },
+                                onOptimizationClick = { showDeviceOptimization = true },
                                 onStorageClick = {
-                                    PendingSelectionStore.clear()
-                                    pickerInitialTab = PICKER_TAB_FILES
-                                    isAppendingToActiveTransfer = false
-                                    showContentPicker = true
+                                    showFileManager = true
                                 }
                             )
                         }
@@ -541,6 +606,8 @@ class MainActivity : ComponentActivity() {
 private enum class MainScreenRoute(val depth: Int) {
     HOME(0),
     EDIT_PROFILE(1),
+    DEVICE_OPTIMIZATION(1),
+    FILE_MANAGER(1),
     RECEIVER(1),
     PICKER(1),
     SCANNER(2),

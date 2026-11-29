@@ -1,7 +1,6 @@
 package com.shik.app.connection
 
 import android.os.Build
-import android.os.SystemClock
 import android.util.Base64
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
@@ -64,9 +63,12 @@ import com.shik.app.ui.theme.shikGlass
 import java.security.SecureRandom
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 private const val SERVER_READY_TIMEOUT_MS = 12_000L
 
@@ -140,6 +142,15 @@ fun ReceiverWaitScreen(
             status = if (isPersian) "رمز اتصال باید حداقل ۸ نویسه داشته باشد. آن را در پروفایل تغییر بده." else "Connection password must be at least 8 characters. Update it in your profile."
             failed = true
         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val precomputedSession = scope.async(Dispatchers.Default) {
+                runCatching {
+                    val nonceBytes = ByteArray(24).also { SecureRandom().nextBytes(it) }
+                    val nonce = Base64.encodeToString(nonceBytes, Base64.NO_WRAP)
+                    nonceBytes.fill(0)
+                    val sessionKey = TransferSessionCrypto.deriveSessionKey(connectionPassword.toCharArray(), nonce)
+                    nonce to sessionKey
+                }
+            }
             networkManager.startReceiverHotspot(
                 onHotspotStopped = {
                     if (screenActive.get() && !TransferProgressStore.state.value.isSessionActive) {
@@ -154,15 +165,8 @@ fun ReceiverWaitScreen(
                 if (!screenActive.get()) return@startReceiverHotspot
                 result.onSuccess { info ->
                     scope.launch {
-                        val preparedSession = withContext(Dispatchers.Default) {
-                            runCatching {
-                                val nonceBytes = ByteArray(24).also { SecureRandom().nextBytes(it) }
-                                val nonce = Base64.encodeToString(nonceBytes, Base64.NO_WRAP)
-                                nonceBytes.fill(0)
-                                val sessionKey = TransferSessionCrypto.deriveSessionKey(connectionPassword.toCharArray(), nonce)
-                                val expiresAt = System.currentTimeMillis() + 180_000L
-                                Triple(nonce, sessionKey, expiresAt)
-                            }
+                        val preparedSession = precomputedSession.await().map { (nonce, key) ->
+                            Triple(nonce, key, System.currentTimeMillis() + 180_000L)
                         }
 
                         if (!screenActive.get()) {
@@ -180,6 +184,11 @@ fun ReceiverWaitScreen(
                         val (nonce, sessionKey, expiresAt) = preparedSession.getOrThrow()
                         val displayUsername = username.ifBlank { "Shik" }
 
+                        val routeDesc = if (!info.lanIpAddress.isNullOrBlank()) {
+                            "${info.routeKind.label} • LAN"
+                        } else {
+                            info.routeKind.label
+                        }
                         status = if (isPersian) "در حال راه‌اندازی سرور انتقال…" else "Starting the transfer server…"
                         val started = runCatching {
                             TransferServiceController.startReceiver(
@@ -191,7 +200,9 @@ fun ReceiverWaitScreen(
                                 expiresAtMillis = expiresAt,
                                 peerName = displayUsername,
                                 localAvatarId = presetAvatarId,
-                                localPhotoUri = profilePictureUri
+                                localPhotoUri = profilePictureUri,
+                                activeRouteLabel = routeDesc,
+                                measuredLinkMbps = info.linkMbps
                             )
                         }
 
@@ -203,31 +214,26 @@ fun ReceiverWaitScreen(
                             return@launch
                         }
 
-                        val boundPort = withContext(Dispatchers.Default) {
-                            val deadline = SystemClock.elapsedRealtime() + SERVER_READY_TIMEOUT_MS
-                            while (SystemClock.elapsedRealtime() < deadline) {
-                                val st = TransferProgressStore.state.value
-                                if (st.role == TransferRole.RECEIVER &&
+                        val readyState = withTimeoutOrNull(SERVER_READY_TIMEOUT_MS) {
+                            TransferProgressStore.state.first { st ->
+                                (st.role == TransferRole.RECEIVER &&
                                     st.listeningNonce == nonce &&
                                     st.status == TransferStatus.WAITING &&
-                                    st.listeningPort > 0
-                                ) {
-                                    return@withContext Result.success(st.listeningPort)
-                                }
-                                if (st.role == TransferRole.RECEIVER &&
-                                    st.status in setOf(TransferStatus.FAILED, TransferStatus.CANCELLED)
-                                ) {
-                                    return@withContext Result.failure<Int>(
-                                        IllegalStateException(st.message.ifBlank { "Transfer server failed to start." })
-                                    )
-                                }
-                                delay(60L)
+                                    st.listeningPort > 0) ||
+                                    (st.role == TransferRole.RECEIVER &&
+                                        st.status in setOf(TransferStatus.FAILED, TransferStatus.CANCELLED))
                             }
-                            Result.failure<Int>(
+                        }
+                        val boundPort: Result<Int> = when {
+                            readyState == null -> Result.failure(
                                 IllegalStateException(
                                     if (isPersian) "سرور انتقال در زمان مجاز آماده نشد." else "The transfer server did not become ready in time."
                                 )
                             )
+                            readyState.status in setOf(TransferStatus.FAILED, TransferStatus.CANCELLED) -> Result.failure(
+                                IllegalStateException(readyState.message.ifBlank { "Transfer server failed to start." })
+                            )
+                            else -> Result.success(readyState.listeningPort)
                         }
 
                         if (!screenActive.get()) {
@@ -255,7 +261,11 @@ fun ReceiverWaitScreen(
                                     receiverUsername = displayUsername,
                                     issuedAtEpochSeconds = System.currentTimeMillis() / 1000,
                                     nonce = nonce,
-                                    receiverAvatarId = presetAvatarId
+                                    receiverAvatarId = presetAvatarId,
+                                    lanIpAddress = info.lanIpAddress,
+                                    lanPort = actualPort,
+                                    routeHint = info.routeKind.label,
+                                    wifiLinkMbps = info.linkMbps
                                 )
                                 val envelope = CryptoUtils.encrypt(payload, connectionPassword.toCharArray())
                                 QrCodeGenerator.generate(envelope)
@@ -415,7 +425,7 @@ fun ReceiverWaitScreen(
                         }
                         Surface(
                             shape = RoundedCornerShape(50),
-                            color = Color(0xFFE7F2FF)
+                            color = ShikColors.SurfaceTint
                         ) {
                             Text(
                                 text = "${remainingSeconds / 60}:${(remainingSeconds % 60).toString().padStart(2, '0')}",
@@ -449,7 +459,7 @@ fun ReceiverWaitScreen(
                             text = shikString("سرور انتقال فعال است و منتظر گوشی مقابل می‌ماند.", "Transfer server is listening and waiting for peer connection."),
                             textAlign = TextAlign.Center,
                             style = MaterialTheme.typography.labelMedium,
-                            color = Color(0xFF168653)
+                            color = ShikColors.SuccessGreen
                         )
                     }
                 }

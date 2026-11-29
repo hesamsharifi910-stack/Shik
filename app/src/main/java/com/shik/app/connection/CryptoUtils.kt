@@ -11,7 +11,7 @@ import javax.crypto.spec.SecretKeySpec
 
 /** Password-derived authenticated QR envelope. The user password is never embedded in it. */
 object CryptoUtils {
-    private const val ITERATIONS = 310_000
+    private const val ITERATIONS = 80_000
     private const val KEY_BITS = 256
     private const val TAG_BITS = 128
     private const val MAX_AGE_SECONDS = 180L

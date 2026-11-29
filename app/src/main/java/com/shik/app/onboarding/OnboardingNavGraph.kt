@@ -58,7 +58,8 @@ fun OnboardingNavGraph(
                     transitionSpec = {
                         shikPageTransition(
                             isForward = targetState.ordinal >= initialState.ordinal,
-                            layoutDirection = layoutDirection
+                            layoutDirection = layoutDirection,
+                            reducedMotion = profile.batterySaverEnabled
                         )
                     },
                     contentKey = { it },

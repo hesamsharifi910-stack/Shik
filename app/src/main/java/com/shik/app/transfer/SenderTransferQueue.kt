@@ -15,7 +15,8 @@ object SenderTransferQueue {
         val id: String,
         val prepared: PreparedTransferItem,
         var status: TransferItemStatus = TransferItemStatus.QUEUED,
-        val cancelRequested: AtomicBoolean = AtomicBoolean(false)
+        val cancelRequested: AtomicBoolean = AtomicBoolean(false),
+        @Volatile var wireSeq: Int? = null
     )
 
     enum class CancelResult {
@@ -44,7 +45,9 @@ object SenderTransferQueue {
                     wireType = prepared.wireType,
                     totalBytes = prepared.sizeBytes,
                     status = TransferItemStatus.QUEUED,
-                    direction = TransferDirection.OUTGOING
+                    direction = TransferDirection.OUTGOING,
+                    localUri = prepared.sourceUri,
+                    localPath = prepared.sourcePath
                 )
             }
             lock.notifyAll()
@@ -86,7 +89,9 @@ object SenderTransferQueue {
                     wireType = item.wireType,
                     totalBytes = item.sizeBytes,
                     status = TransferItemStatus.QUEUED,
-                    direction = TransferDirection.OUTGOING
+                    direction = TransferDirection.OUTGOING,
+                    localUri = item.sourceUri,
+                    localPath = item.sourcePath
                 )
             }
             TransferProgressStore.appendItems(appendedProgress)
@@ -172,6 +177,10 @@ object SenderTransferQueue {
             TransferProgressStore.refreshIdleState()
         }
         return result
+    }
+
+    fun findEntryByWireSeq(wireSeq: Int): Entry? = synchronized(lock) {
+        entries.firstOrNull { it.wireSeq == wireSeq }
     }
 
     fun currentTotalBytes(): Long = synchronized(lock) {

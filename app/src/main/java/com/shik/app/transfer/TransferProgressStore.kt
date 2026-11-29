@@ -14,13 +14,17 @@ object TransferProgressStore {
         peerName: String,
         status: TransferStatus,
         message: String = "",
-        peerProfile: PeerProfileInfo? = null
+        peerProfile: PeerProfileInfo? = null,
+        activeRouteLabel: String = "",
+        measuredLinkMbps: Int = 0
     ) {
         mutableState.value = TransferProgress(
             role = role,
             status = status,
             peerName = peerName,
             peerProfile = peerProfile ?: PeerProfileInfo(name = peerName.ifBlank { "Shik" }),
+            activeRouteLabel = activeRouteLabel,
+            measuredLinkMbps = measuredLinkMbps,
             message = message
         )
     }
@@ -35,7 +39,9 @@ object TransferProgressStore {
         peerName: String,
         listeningPort: Int = 0,
         listeningNonce: String = "",
-        message: String = "Waiting for a Shik peer…"
+        message: String = "Waiting for a Shik peer…",
+        activeRouteLabel: String = "",
+        measuredLinkMbps: Int = 0
     ) {
         synchronized(this) {
             mutableState.value = TransferProgress(
@@ -44,7 +50,9 @@ object TransferProgressStore {
                 peerName = peerName,
                 message = message,
                 listeningPort = listeningPort,
-                listeningNonce = listeningNonce
+                listeningNonce = listeningNonce,
+                activeRouteLabel = activeRouteLabel,
+                measuredLinkMbps = measuredLinkMbps
             )
         }
     }
@@ -67,6 +75,7 @@ object TransferProgressStore {
                 peerName = peerProfile.name,
                 peerProfile = peerProfile,
                 status = if (hasActive) TransferStatus.TRANSFERRING else TransferStatus.CONNECTED,
+                peerDisconnected = false,
                 sessionConnectedAtMillis = if (current.sessionConnectedAtMillis > 0L) current.sessionConnectedAtMillis else System.currentTimeMillis(),
                 message = message.ifBlank { "Connected to ${peerProfile.name}" }
             )
@@ -134,7 +143,11 @@ object TransferProgressStore {
         itemTransferredBytes: Long,
         overallTransferredBytes: Long? = null,
         speedBytesPerSecond: Long,
-        etaSeconds: Long?
+        averageSpeedBytesPerSecond: Long? = null,
+        peakSpeedBytesPerSecond: Long? = null,
+        etaSeconds: Long?,
+        currentFileName: String? = null,
+        status: TransferStatus? = null
     ) {
         update { current ->
             val nextItems = current.items.map { item ->
@@ -144,8 +157,15 @@ object TransferProgressStore {
             }
             val recomputed = recomputeAggregates(current.copy(items = nextItems))
             recomputed.copy(
+                status = status ?: recomputed.status,
+                currentFileName = currentFileName ?: recomputed.currentFileName,
                 transferredBytes = overallTransferredBytes ?: recomputed.transferredBytes,
                 speedBytesPerSecond = speedBytesPerSecond,
+                averageSpeedBytesPerSecond = averageSpeedBytesPerSecond ?: recomputed.averageSpeedBytesPerSecond,
+                peakSpeedBytesPerSecond = maxOf(
+                    recomputed.peakSpeedBytesPerSecond,
+                    peakSpeedBytesPerSecond ?: speedBytesPerSecond
+                ),
                 etaSeconds = etaSeconds
             )
         }
@@ -191,9 +211,15 @@ object TransferProgressStore {
         }
     }
 
-    fun refreshIdleState(idleMessage: String? = null) {
+    fun refreshIdleState(
+        idleMessage: String? = null,
+        averageSpeedBytesPerSecond: Long? = null,
+        peakSpeedBytesPerSecond: Long? = null
+    ) {
         update { current ->
-            if (current.status in setOf(TransferStatus.FAILED, TransferStatus.CANCELLED, TransferStatus.IDLE)) {
+            if (current.peerDisconnected ||
+                current.status in setOf(TransferStatus.FAILED, TransferStatus.CANCELLED, TransferStatus.IDLE)
+            ) {
                 return@update current
             }
             val hasPending = current.items.any {
@@ -207,6 +233,11 @@ object TransferProgressStore {
                     status = TransferStatus.CONNECTED,
                     currentFileName = "",
                     speedBytesPerSecond = 0L,
+                    averageSpeedBytesPerSecond = averageSpeedBytesPerSecond ?: recomputed.averageSpeedBytesPerSecond,
+                    peakSpeedBytesPerSecond = maxOf(
+                        recomputed.peakSpeedBytesPerSecond,
+                        peakSpeedBytesPerSecond ?: 0L
+                    ),
                     etaSeconds = null,
                     message = idleMessage ?: "Connected to ${current.peerName.ifBlank { "Shik" }}"
                 )
@@ -214,8 +245,28 @@ object TransferProgressStore {
         }
     }
 
+    fun markPeerDisconnected(message: String = "Your friend has disconnected the connection!") {
+        update { current ->
+            val nextItems = current.items.map { item ->
+                if (item.status == TransferItemStatus.QUEUED || item.status == TransferItemStatus.TRANSFERRING) {
+                    item.copy(status = TransferItemStatus.CANCELLED)
+                } else item
+            }
+            val recomputed = recomputeAggregates(current.copy(items = nextItems))
+            recomputed.copy(
+                status = TransferStatus.CANCELLED,
+                peerDisconnected = true,
+                currentFileName = "",
+                message = message,
+                speedBytesPerSecond = 0L,
+                etaSeconds = null
+            )
+        }
+    }
+
     fun fail(message: String, role: TransferRole? = mutableState.value.role) {
         update { current ->
+            if (current.peerDisconnected) return@update current
             val nextItems = current.items.map { item ->
                 if (item.status == TransferItemStatus.TRANSFERRING) item.copy(status = TransferItemStatus.FAILED) else item
             }

@@ -10,6 +10,7 @@ import android.provider.ContactsContract
 import android.provider.MediaStore
 import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 /**
@@ -216,6 +217,106 @@ class DataExtractorsRepository(private val context: Context) {
             }
             .sortedWith(compareBy<DirectoryEntry>({ !it.isDirectory }, { it.name.lowercase() }))
             .toList()
+    }
+
+    /**
+     * Recursively searches sub-directories beneath [rootDirectoryPath] and returns both matching
+     * folders and files together with their relative paths under the current directory.
+     */
+    suspend fun searchDirectoryRecursive(
+        rootDirectoryPath: String,
+        query: String,
+        maxResults: Int = 400
+    ): List<DirectoryEntry> = withContext(Dispatchers.IO) {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return@withContext emptyList()
+        val rootDir = File(rootDirectoryPath)
+        if (!rootDir.isDirectory || !rootDir.canRead()) return@withContext emptyList()
+
+        val rootAbs = rootDir.absolutePath.trimEnd('/')
+        val includeHidden = trimmed.startsWith(".")
+        val queue = ArrayDeque<File>()
+        val visitedDirs = HashSet<String>()
+        val matches = ArrayList<DirectoryEntry>()
+        queue.addLast(rootDir)
+        var scannedDirs = 0
+
+        while (queue.isNotEmpty() && matches.size < maxResults && scannedDirs < 16_000) {
+            coroutineContext.ensureActive()
+            val dir = queue.removeFirst()
+            val canonical = runCatching { dir.canonicalPath }.getOrDefault(dir.absolutePath)
+            if (!visitedDirs.add(canonical)) continue
+            scannedDirs++
+
+            val children = runCatching { dir.listFiles() }.getOrNull() ?: continue
+            for (child in children) {
+                if (matches.size >= maxResults) break
+                val name = child.name
+                if (!includeHidden && name.startsWith(".")) continue
+                if (!child.canRead()) continue
+
+                val childAbs = child.absolutePath
+                val relFull = childAbs.removePrefix(rootAbs).trimStart('/')
+                val relParent = relFull.substringBeforeLast('/', "")
+                val nameMatches = name.contains(trimmed, ignoreCase = true) ||
+                    relFull.contains(trimmed, ignoreCase = true)
+
+                if (child.isDirectory) {
+                    if (nameMatches) {
+                        val childCount = runCatching {
+                            child.listFiles()?.count { includeHidden || !it.name.startsWith(".") } ?: 0
+                        }.getOrDefault(0)
+                        matches += DirectoryEntry(
+                            id = "dir:$childAbs",
+                            name = name,
+                            path = childAbs,
+                            isDirectory = true,
+                            sizeBytes = 0L,
+                            lastModifiedSeconds = child.lastModified() / 1000L,
+                            childCount = childCount,
+                            contentItem = null,
+                            relativeSubPath = if (relParent.isEmpty()) "./" else "./$relParent"
+                        )
+                    }
+                    queue.addLast(child)
+                } else if (child.isFile && nameMatches) {
+                    val ext = child.extension.lowercase()
+                    val group = fileGroupFor(childAbs, ext)
+                    val mime = mimeTypeForExtension(ext)
+                    val item = ShikContentItem(
+                        id = "file:$childAbs",
+                        name = name,
+                        type = ShikContentType.FILE,
+                        sizeBytes = child.length().coerceAtLeast(0L),
+                        filePath = childAbs,
+                        sourcePaths = listOf(childAbs),
+                        mimeType = mime,
+                        dateAddedSeconds = child.lastModified() / 1000L,
+                        subtitle = child.parentFile?.name.orEmpty(),
+                        fileGroup = group
+                    )
+                    matches += DirectoryEntry(
+                        id = item.id,
+                        name = name,
+                        path = childAbs,
+                        isDirectory = false,
+                        sizeBytes = item.sizeBytes,
+                        lastModifiedSeconds = child.lastModified() / 1000L,
+                        childCount = 0,
+                        contentItem = item,
+                        relativeSubPath = if (relParent.isEmpty()) "./" else "./$relParent"
+                    )
+                }
+            }
+        }
+
+        matches.sortedWith(
+            compareBy<DirectoryEntry>(
+                { !it.isDirectory },
+                { !it.name.startsWith(trimmed, ignoreCase = true) },
+                { it.name.lowercase() }
+            )
+        )
     }
 
     suspend fun loadContacts(limit: Int = Int.MAX_VALUE): List<ShikContentItem> = withContext(Dispatchers.IO) {
@@ -527,7 +628,7 @@ class DataExtractorsRepository(private val context: Context) {
         "xlsx" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         "ppt" -> "application/vnd.ms-powerpoint"
         "pptx" -> "application/vnd.openxmlformats-officedocument.presentationml.presentation"
-        "txt", "log", "md", "csv", "json", "xml", "yml", "yaml", "kt", "java", "py", "js", "html", "css" -> "text/plain"
+        "txt", "log", "md", "csv", "json", "xml", "yml", "yaml", "kt", "java", "py", "js", "html", "css", "ini", "conf" -> "text/plain"
         "vcf" -> "text/vcard"
         "zip" -> "application/zip"
         "rar" -> "application/vnd.rar"
@@ -539,20 +640,28 @@ class DataExtractorsRepository(private val context: Context) {
         "png" -> "image/png"
         "webp" -> "image/webp"
         "gif" -> "image/gif"
-        "mp4" -> "video/mp4"
+        "mp4", "m4v" -> "video/mp4"
         "mkv" -> "video/x-matroska"
         "webm" -> "video/webm"
+        "3gp" -> "video/3gpp"
+        "mov" -> "video/quicktime"
+        "avi" -> "video/x-msvideo"
+        "flv" -> "video/x-flv"
+        "ts" -> "video/mp2t"
         "mp3" -> "audio/mpeg"
         "m4a" -> "audio/mp4"
         "wav" -> "audio/wav"
         "flac" -> "audio/flac"
-        "ogg" -> "audio/ogg"
+        "ogg", "opus" -> "audio/ogg"
         "aac" -> "audio/aac"
+        "amr" -> "audio/amr"
+        "mid" -> "audio/midi"
+        "wma" -> "audio/x-ms-wma"
         else -> "application/octet-stream"
     }
 
     private companion object {
         val ARCHIVE_EXTENSIONS = setOf("zip", "rar", "7z", "tar", "gz", "bz2", "xz")
-        val MUSIC_EXTENSIONS = setOf("mp3", "m4a", "wav", "flac", "ogg", "aac", "wma", "opus")
+        val MUSIC_EXTENSIONS = setOf("mp3", "m4a", "wav", "flac", "ogg", "aac", "wma", "opus", "amr", "mid", "aiff")
     }
 }

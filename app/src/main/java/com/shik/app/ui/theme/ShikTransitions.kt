@@ -17,8 +17,16 @@ import androidx.compose.ui.unit.LayoutDirection
  */
 fun shikPageTransition(
     isForward: Boolean,
-    layoutDirection: LayoutDirection
+    layoutDirection: LayoutDirection,
+    reducedMotion: Boolean = false
 ): ContentTransform {
+    if (reducedMotion) {
+        return ContentTransform(
+            targetContentEnter = fadeIn(animationSpec = tween(durationMillis = 60)),
+            initialContentExit = fadeOut(animationSpec = tween(durationMillis = 40)),
+            sizeTransform = SizeTransform(clip = false)
+        )
+    }
     val rtlSign = if (layoutDirection == LayoutDirection.Rtl) -1 else 1
     val direction = (if (isForward) 1 else -1) * rtlSign
 

@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import com.shik.app.content.PendingSelectionStore
 import com.shik.app.content.formatByteSize
 import com.shik.app.ui.locale.shikString
+import com.shik.app.ui.theme.ShikColors
 
 @Composable
 fun ConnectionReadyScreen(
@@ -37,28 +38,28 @@ fun ConnectionReadyScreen(
     val totalBytes = selected.sumOf { it.sizeBytes.coerceAtLeast(0L) }
 
     Column(
-        modifier = Modifier.fillMaxSize().background(Color(0xFFF2F8FF)).padding(24.dp),
+        modifier = Modifier.fillMaxSize().background(ShikColors.IceBackground).padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
-        Surface(shape = CircleShape, color = Color(0xFFDDF5E8), modifier = Modifier.size(92.dp)) {
+        Surface(shape = CircleShape, color = ShikColors.SuccessTint, modifier = Modifier.size(92.dp)) {
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                Icon(Icons.Outlined.Wifi, contentDescription = null, tint = Color(0xFF168653), modifier = Modifier.size(48.dp))
+                Icon(Icons.Outlined.Wifi, contentDescription = null, tint = ShikColors.SuccessGreen, modifier = Modifier.size(48.dp))
             }
         }
-        Text(shikString("اتصال Wi-Fi محلی برقرار شد", "Local Wi-Fi connected"), style = MaterialTheme.typography.headlineSmall, color = Color(0xFF174B93), modifier = Modifier.padding(top = 22.dp))
-        Text(shikString("شبکه گیرنده: $receiverName", "Receiver: $receiverName"), style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 8.dp))
+        Text(shikString("اتصال Wi-Fi محلی برقرار شد", "Local Wi-Fi connected"), style = MaterialTheme.typography.headlineSmall, color = ShikColors.DeepBlue, modifier = Modifier.padding(top = 22.dp))
+        Text(shikString("شبکه گیرنده: $receiverName", "Receiver: $receiverName"), style = MaterialTheme.typography.titleMedium, color = ShikColors.TextPrimary, modifier = Modifier.padding(top = 8.dp))
         Text(
             shikString("اتصال Wi‑Fi محلی تأیید شد. نشست انتقال رمزنگاری‌شده با گوشی مقابل آماده است.", "The local Wi-Fi association is active and ready for encrypted file transfer."),
             textAlign = TextAlign.Center,
-            color = Color(0xFF61718C),
+            color = ShikColors.TextSecondary,
             modifier = Modifier.padding(top = 10.dp, bottom = 20.dp)
         )
-        Surface(color = Color.White, shape = MaterialTheme.shapes.large, shadowElevation = 2.dp, modifier = Modifier.fillMaxWidth()) {
+        Surface(color = ShikColors.SurfaceCard, shape = MaterialTheme.shapes.large, shadowElevation = 2.dp, modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                Text(shikString("محتوای آماده ارسال", "Selected content"), style = MaterialTheme.typography.titleMedium)
-                Text(shikString("${selected.size} مورد انتخاب‌شده", "${selected.size} items selected"), color = Color(0xFF61718C))
-                Text(shikString("حجم قابل محاسبه: ${formatByteSize(totalBytes)}", "Calculated size: ${formatByteSize(totalBytes)}"), color = Color(0xFF61718C))
+                Text(shikString("محتوای آماده ارسال", "Selected content"), style = MaterialTheme.typography.titleMedium, color = ShikColors.TextPrimary)
+                Text(shikString("${selected.size} مورد انتخاب‌شده", "${selected.size} items selected"), color = ShikColors.TextSecondary)
+                Text(shikString("حجم قابل محاسبه: ${formatByteSize(totalBytes)}", "Calculated size: ${formatByteSize(totalBytes)}"), color = ShikColors.TextSecondary)
             }
         }
         Row(modifier = Modifier.fillMaxWidth().padding(top = 24.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {

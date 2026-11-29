@@ -22,7 +22,7 @@ fun Modifier.shikGlass(
         .shadow(elevation = elevation, shape = shape, clip = false)
         .background(
             brush = Brush.linearGradient(
-                colors = listOf(tint, Color.White.copy(alpha = 0.72f), Color(0xB8E4F0FF))
+                colors = listOf(tint, ShikColors.GlassSecondary, ShikColors.GlassAccent)
             ),
             shape = shape
         )

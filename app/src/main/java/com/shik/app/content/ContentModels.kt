@@ -57,7 +57,8 @@ data class DirectoryEntry(
     val sizeBytes: Long,
     val lastModifiedSeconds: Long,
     val childCount: Int = 0,
-    val contentItem: ShikContentItem? = null
+    val contentItem: ShikContentItem? = null,
+    val relativeSubPath: String = ""
 )
 
 fun formatByteSize(bytes: Long): String {

@@ -55,7 +55,10 @@ data class TransferItemProgress(
     val transferredBytes: Long = 0L,
     val status: TransferItemStatus = TransferItemStatus.QUEUED,
     val direction: TransferDirection = TransferDirection.OUTGOING,
-    val receivedFile: ReceivedFile? = null
+    val receivedFile: ReceivedFile? = null,
+    val wireSeq: Int? = null,
+    val localUri: Uri? = null,
+    val localPath: String? = null
 ) {
     val percent: Int
         get() = if (totalBytes <= 0L) {
@@ -76,12 +79,17 @@ data class TransferProgress(
     val transferredBytes: Long = 0L,
     val totalBytes: Long = 0L,
     val speedBytesPerSecond: Long = 0L,
+    val averageSpeedBytesPerSecond: Long = 0L,
+    val peakSpeedBytesPerSecond: Long = 0L,
+    val activeRouteLabel: String = "",
+    val measuredLinkMbps: Int = 0,
     val etaSeconds: Long? = null,
     val message: String = "",
     val receivedFiles: List<ReceivedFile> = emptyList(),
     val listeningPort: Int = 0,
     val listeningNonce: String = "",
     val sessionConnectedAtMillis: Long = 0L,
+    val peerDisconnected: Boolean = false,
     val updatedAtMillis: Long = System.currentTimeMillis()
 ) {
     val percent: Int
@@ -90,7 +98,7 @@ data class TransferProgress(
         } else ((transferredBytes.coerceAtMost(totalBytes) * 100.0) / totalBytes).toInt().coerceIn(0, 100)
 
     val isSessionActive: Boolean
-        get() = status in setOf(
+        get() = !peerDisconnected && status in setOf(
             TransferStatus.AUTHENTICATING,
             TransferStatus.CONNECTED,
             TransferStatus.TRANSFERRING,

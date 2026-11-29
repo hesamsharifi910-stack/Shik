@@ -469,8 +469,10 @@ private fun BorderlessSearchField(
         placeholder = { Text(placeholder, color = ShikColors.TextSecondary) },
         shape = RoundedCornerShape(18.dp),
         colors = TextFieldDefaults.colors(
-            focusedContainerColor = Color.White,
-            unfocusedContainerColor = Color.White,
+            focusedContainerColor = ShikColors.SurfaceCard,
+            unfocusedContainerColor = ShikColors.SurfaceCard,
+            focusedTextColor = ShikColors.TextPrimary,
+            unfocusedTextColor = ShikColors.TextPrimary,
             focusedIndicatorColor = Color.Transparent,
             unfocusedIndicatorColor = Color.Transparent,
             disabledIndicatorColor = Color.Transparent
@@ -910,7 +912,7 @@ private fun FilesPage(
                                 currentDirPath = if (parent.length >= rootPath.length) parent else rootPath
                             },
                         shape = CircleShape,
-                        color = Color.White
+                        color = ShikColors.SurfaceCard
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(Icons.Outlined.ArrowUpward, contentDescription = shikString("پوشه بالا", "Up folder"), tint = ShikColors.RoyalBlue, modifier = Modifier.size(18.dp))
@@ -923,12 +925,12 @@ private fun FilesPage(
                 ) {
                     Surface(
                         shape = RoundedCornerShape(50),
-                        color = if (relativeSegments.isEmpty()) ShikColors.RoyalBlue else Color.White,
+                        color = if (relativeSegments.isEmpty()) ShikColors.RoyalBlue else ShikColors.SurfaceCard,
                         modifier = Modifier.clip(RoundedCornerShape(50)).clickable { currentDirPath = rootPath }
                     ) {
                         Text(
                             text = shikString("حافظه داخلی", "Internal"),
-                            color = if (relativeSegments.isEmpty()) Color.White else ShikColors.DeepBlue,
+                            color = if (relativeSegments.isEmpty()) ShikColors.White else ShikColors.DeepBlue,
                             style = MaterialTheme.typography.labelMedium,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                         )
@@ -939,12 +941,12 @@ private fun FilesPage(
                         val targetPath = rootPath + "/" + relativeSegments.take(idx + 1).joinToString("/")
                         Surface(
                             shape = RoundedCornerShape(50),
-                            color = if (isLast) ShikColors.RoyalBlue else Color.White,
+                            color = if (isLast) ShikColors.RoyalBlue else ShikColors.SurfaceCard,
                             modifier = Modifier.clip(RoundedCornerShape(50)).clickable { currentDirPath = targetPath }
                         ) {
                             Text(
                                 text = segment,
-                                color = if (isLast) Color.White else ShikColors.DeepBlue,
+                                color = if (isLast) ShikColors.White else ShikColors.DeepBlue,
                                 style = MaterialTheme.typography.labelMedium,
                                 maxLines = 1,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
@@ -974,11 +976,23 @@ private fun FilesPage(
                         key = { it.id },
                         contentType = { "file_row" }
                     ) { item ->
+                        val pathHint = remember(item.id, item.filePath, rootPath) {
+                            val parentPath = item.filePath?.let { File(it).parent }
+                            when {
+                                !parentPath.isNullOrBlank() && parentPath.startsWith(rootPath) -> {
+                                    val rel = parentPath.removePrefix(rootPath).trimStart('/')
+                                    if (rel.isEmpty()) "Internal" else "Internal/$rel"
+                                }
+                                !parentPath.isNullOrBlank() -> parentPath
+                                else -> item.subtitle.takeIf { it.isNotBlank() }
+                            }
+                        }
                         SelectableContentRow(
                             item = item,
                             selected = selectedMap.containsKey(item.id),
                             onToggle = onToggle,
-                            onLongPress = onLongPress
+                            onLongPress = onLongPress,
+                            pathHint = pathHint
                         )
                     }
                 }
@@ -1027,7 +1041,7 @@ private fun FilesPage(
 @Composable
 private fun DirectoryFolderRow(entry: DirectoryEntry, onOpen: () -> Unit) {
     Surface(
-        color = Color.White,
+        color = ShikColors.SurfaceCard,
         shape = RoundedCornerShape(17.dp),
         shadowElevation = 1.dp,
         modifier = Modifier
@@ -1041,7 +1055,7 @@ private fun DirectoryFolderRow(entry: DirectoryEntry, onOpen: () -> Unit) {
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Box(
-                modifier = Modifier.size(46.dp).clip(RoundedCornerShape(12.dp)).background(Color(0xFFE7F1FF)),
+                modifier = Modifier.size(46.dp).clip(RoundedCornerShape(12.dp)).background(ShikColors.SurfaceTint),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(Icons.Outlined.Folder, contentDescription = null, tint = ShikColors.RoyalBlue, modifier = Modifier.size(26.dp))
@@ -1081,10 +1095,10 @@ private fun SoftFilterChip(
         border = null,
         shape = RoundedCornerShape(50),
         colors = FilterChipDefaults.filterChipColors(
-            containerColor = Color.White,
+            containerColor = ShikColors.SurfaceCard,
             labelColor = ShikColors.TextSecondary,
             selectedContainerColor = ShikColors.RoyalBlue,
-            selectedLabelColor = Color.White
+            selectedLabelColor = ShikColors.White
         ),
         modifier = modifier
     )
@@ -1159,9 +1173,10 @@ private fun SelectableContentRow(
     item: ShikContentItem,
     selected: Boolean,
     onToggle: (ShikContentItem) -> Unit,
-    onLongPress: ((ShikContentItem) -> Unit)?
+    onLongPress: ((ShikContentItem) -> Unit)?,
+    pathHint: String? = null
 ) {
-    val rowBg = if (selected) Color(0xFFE3EEFF) else Color.White
+    val rowBg = if (selected) ShikColors.SurfaceSelected else ShikColors.SurfaceCard
     val rowShape = RoundedCornerShape(17.dp)
     val clickModifier = if (onLongPress == null) {
         Modifier.clickable(role = Role.Checkbox, onClick = { onToggle(item) })
@@ -1217,6 +1232,16 @@ private fun SelectableContentRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                if (!pathHint.isNullOrBlank()) {
+                    Text(
+                        text = pathHint,
+                        color = ShikColors.RoyalBlue,
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag("filtered_file_path_${item.id}")
+                    )
+                }
             }
             Checkbox(checked = selected, onCheckedChange = null)
         }
@@ -1315,7 +1340,7 @@ private fun MediaGridTile(
             .fillMaxWidth()
             .aspectRatio(1f)
             .clip(RoundedCornerShape(13.dp))
-            .background(Color(0xFFE7EFFA))
+            .background(ShikColors.TrackColor)
             .combinedClickable(
                 onClick = { onToggle(item) },
                 onLongClick = { onLongPress(item) }

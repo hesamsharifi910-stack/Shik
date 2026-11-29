@@ -16,6 +16,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
+import com.shik.app.ui.theme.LocalShikReducedMotion
 import kotlin.math.min
 
 /** A fully Compose-drawn rocket. No bitmap, emoji, or external icon asset is used. */
@@ -24,9 +25,10 @@ fun AnimatedRocketIcon(
     isLaunching: Boolean,
     modifier: Modifier = Modifier
 ) {
+    val reducedMotion = LocalShikReducedMotion.current
     val launchProgress by animateFloatAsState(
-        targetValue = if (isLaunching) 1f else 0f,
-        animationSpec = tween(durationMillis = 520, easing = FastOutSlowInEasing),
+        targetValue = if (isLaunching && !reducedMotion) 1f else 0f,
+        animationSpec = tween(durationMillis = if (reducedMotion) 0 else 520, easing = FastOutSlowInEasing),
         label = "rocket_launch_progress"
     )
 
@@ -154,7 +156,8 @@ fun AnimatedReceivePortalIcon(
                 drawLine(Color(0xFF42BFFF), Offset(43f, 85f), Offset(77f, 85f), strokeWidth = 3f, cap = StrokeCap.Round)
             }
         }
-        if (isScanning) {
+        val reducedMotion = LocalShikReducedMotion.current
+        if (isScanning && !reducedMotion) {
             ReceiveRadarPulse(modifier = Modifier.matchParentSize())
         }
     }

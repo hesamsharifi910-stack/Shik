@@ -12,8 +12,8 @@ android {
         applicationId = "com.shik.app"
         minSdk = 33
         targetSdk = 34
-        versionCode = (System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 3) + 100
-        versionName = "1.3"
+        versionCode = (System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1) + 100
+        versionName = "1.7"
     }
 
     signingConfigs {

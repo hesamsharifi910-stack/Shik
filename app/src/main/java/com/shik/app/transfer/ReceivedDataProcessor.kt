@@ -71,11 +71,42 @@ object ReceivedDataProcessor {
     }
 
     fun openExternalFile(context: Context, file: ReceivedFile): Result<Unit> = runCatching {
+        val shareUri = resolveShareableUri(context, file.contentUri)
         val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(file.contentUri, file.mimeType.ifBlank { "*/*" })
+            setDataAndType(shareUri, file.mimeType.ifBlank { "*/*" })
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(Intent.createChooser(intent, file.displayName).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+
+    /** Launches the Android system APK installation app chooser window for a received .apk file. */
+    fun openApkInstallerChooser(context: Context, file: ReceivedFile): Result<Unit> = runCatching {
+        require(file.wireType == "APK" || file.wireType == "APK_BUNDLE" || file.displayName.endsWith(".apk", ignoreCase = true)) {
+            "This received item is not an APK."
+        }
+        val shareUri = resolveShareableUri(context, file.contentUri)
+        val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(shareUri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val chooser = Intent.createChooser(viewIntent, file.displayName).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(chooser)
+    }
+
+    private fun resolveShareableUri(context: Context, uri: Uri): Uri {
+        if (uri.scheme == "file") {
+            val filePath = uri.path
+            if (!filePath.isNullOrBlank()) {
+                return androidx.core.content.FileProvider.getUriForFile(
+                    context,
+                    "${context.packageName}.fileprovider",
+                    File(filePath)
+                )
+            }
+        }
+        return uri
     }
 
     fun createPendingDownload(context: Context, displayName: String, mimeType: String): PendingDownload {
@@ -111,87 +142,8 @@ object ReceivedDataProcessor {
         }
     }
 
-    /** Opens the system unknown-apps settings when needed, then creates a user-confirmed install session. */
-    fun installApkOrBundle(context: Context, file: ReceivedFile): Result<Unit> = runCatching {
-        require(file.wireType == "APK" || file.wireType == "APK_BUNDLE") { "This received item is not an APK." }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
-            val settingsIntent = Intent(
-                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                Uri.parse("package:${context.packageName}")
-            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            context.startActivity(settingsIntent)
-            throw InstallPermissionRequiredException()
-        }
-
-        val installer = context.packageManager.packageInstaller
-        val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
-        val sessionId = installer.createSession(params)
-        try {
-            installer.openSession(sessionId).use { session ->
-                if (file.wireType == "APK_BUNDLE" || file.displayName.endsWith(".apks.zip", true)) {
-                    context.contentResolver.openInputStream(file.contentUri).use { raw ->
-                        requireNotNull(raw) { "Could not open APK bundle." }
-                        ZipInputStream(BufferedInputStream(raw)).use { zip ->
-                            var apkCount = 0
-                            var expandedBytes = 0L
-                            val entryNames = HashSet<String>()
-                            while (true) {
-                                val entry = zip.nextEntry ?: break
-                                if (!entry.isDirectory) {
-                                    require(entry.name.endsWith(".apk", true)) { "APK bundle contains an unexpected non-APK entry." }
-                                    require(apkCount < MAX_APK_SPLITS) { "APK bundle contains too many split packages." }
-                                    require(entry.size < 0L || entry.size <= MAX_EXPANDED_APK_BYTES) { "An APK split exceeds the installation limit." }
-                                    val entryName = File(entry.name).name
-                                    require(entryName.matches(Regex("[A-Za-z0-9_.-]{1,120}\\.apk", RegexOption.IGNORE_CASE))) {
-                                        "Invalid APK entry name in bundle."
-                                    }
-                                    require(entryNames.add(entryName)) { "APK bundle contains duplicate split names." }
-                                    session.openWrite(entryName, 0L, entry.size).use { output ->
-                                        val buffer = ByteArray(SocketTransferEngine.BUFFER_SIZE)
-                                        while (true) {
-                                            val count = zip.read(buffer)
-                                            if (count < 0) break
-                                            expandedBytes += count
-                                            require(expandedBytes <= MAX_EXPANDED_APK_BYTES) { "Expanded APK bundle exceeds the installation limit." }
-                                            output.write(buffer, 0, count)
-                                        }
-                                        buffer.fill(0)
-                                        session.fsync(output)
-                                    }
-                                    apkCount++
-                                }
-                                zip.closeEntry()
-                            }
-                            require(apkCount > 0) { "No APK files were found in the bundle." }
-                        }
-                    }
-                } else {
-                    context.contentResolver.openInputStream(file.contentUri).use { input ->
-                        requireNotNull(input) { "Could not open the received APK." }
-                        require(file.sizeBytes in 1..MAX_EXPANDED_APK_BYTES) { "APK file size is invalid or exceeds the installation limit." }
-                        session.openWrite("base.apk", 0L, file.sizeBytes).use { output ->
-                            val copied = copyLimited(input, output, MAX_EXPANDED_APK_BYTES)
-                            require(copied == file.sizeBytes) { "Received APK length does not match the verified transfer size." }
-                            session.fsync(output)
-                        }
-                    }
-                }
-                val callbackIntent = Intent(context, PackageInstallStatusReceiver::class.java)
-                    .setAction(PackageInstallStatusReceiver.ACTION_INSTALL_STATUS)
-                    .putExtra(PackageInstaller.EXTRA_SESSION_ID, sessionId)
-                val pendingIntent = android.app.PendingIntent.getBroadcast(
-                    context,
-                    sessionId,
-                    callbackIntent,
-                    android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_MUTABLE
-                )
-                session.commit(pendingIntent.intentSender)
-            }
-        } catch (error: Throwable) {
-            runCatching { installer.abandonSession(sessionId) }
-            throw error
-        }
-    }
+    fun installApkOrBundle(context: Context, file: ReceivedFile): Result<Unit> =
+        openApkInstallerChooser(context, file)
 
     private data class ParsedContact(val name: String, val phones: List<String>, val emails: List<String>)
 

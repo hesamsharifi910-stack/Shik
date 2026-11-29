@@ -5,6 +5,8 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.shik.app.security.ConnectionSecretCipher
@@ -23,7 +25,12 @@ data class ShikUserProfile(
     val profilePictureUri: String? = null,
     val presetAvatarId: String = "blue",
     val language: String = "fa",
-    val isOnboardingCompleted: Boolean = false
+    val isOnboardingCompleted: Boolean = false,
+    val isDarkMode: Boolean = false,
+    val batterySaverEnabled: Boolean = false,
+    val largeFileThresholdMb: Int = 100,
+    val lastOptimizationScanEpochMs: Long = 0L,
+    val lastReclaimableBytes: Long = 0L
 )
 
 class UserPreferencesRepository(context: Context) {
@@ -42,7 +49,12 @@ class UserPreferencesRepository(context: Context) {
                 profilePictureUri = preferences[Keys.PROFILE_PICTURE_URI],
                 presetAvatarId = preferences[Keys.PRESET_AVATAR_ID] ?: "blue",
                 language = preferences[Keys.LANGUAGE] ?: "fa",
-                isOnboardingCompleted = preferences[Keys.ONBOARDING_COMPLETED] ?: false
+                isOnboardingCompleted = preferences[Keys.ONBOARDING_COMPLETED] ?: false,
+                isDarkMode = preferences[Keys.IS_DARK_MODE] ?: false,
+                batterySaverEnabled = preferences[Keys.BATTERY_SAVER_ENABLED] ?: false,
+                largeFileThresholdMb = preferences[Keys.LARGE_FILE_THRESHOLD_MB] ?: 100,
+                lastOptimizationScanEpochMs = preferences[Keys.LAST_OPTIMIZATION_SCAN_EPOCH_MS] ?: 0L,
+                lastReclaimableBytes = preferences[Keys.LAST_RECLAIMABLE_BYTES] ?: 0L
             )
         }
 
@@ -89,6 +101,26 @@ class UserPreferencesRepository(context: Context) {
         dataStore.edit { it[Keys.ONBOARDING_COMPLETED] = true }
     }
 
+    suspend fun updateDarkMode(enabled: Boolean) {
+        dataStore.edit { it[Keys.IS_DARK_MODE] = enabled }
+    }
+
+    suspend fun updateBatterySaver(enabled: Boolean) {
+        dataStore.edit { it[Keys.BATTERY_SAVER_ENABLED] = enabled }
+    }
+
+    suspend fun updateLargeFileThresholdMb(thresholdMb: Int) {
+        val clamped = thresholdMb.coerceIn(25, 1000)
+        dataStore.edit { it[Keys.LARGE_FILE_THRESHOLD_MB] = clamped }
+    }
+
+    suspend fun recordOptimizationScan(reclaimableBytes: Long, timestampMs: Long = System.currentTimeMillis()) {
+        dataStore.edit {
+            it[Keys.LAST_RECLAIMABLE_BYTES] = reclaimableBytes.coerceAtLeast(0L)
+            it[Keys.LAST_OPTIMIZATION_SCAN_EPOCH_MS] = timestampMs
+        }
+    }
+
     private object Keys {
         val USERNAME = stringPreferencesKey("username")
         val ENCRYPTED_CONNECTION_PASSWORD = stringPreferencesKey("encrypted_connection_password")
@@ -96,5 +128,10 @@ class UserPreferencesRepository(context: Context) {
         val PRESET_AVATAR_ID = stringPreferencesKey("preset_avatar_id")
         val LANGUAGE = stringPreferencesKey("language")
         val ONBOARDING_COMPLETED = booleanPreferencesKey("is_onboarding_completed")
+        val IS_DARK_MODE = booleanPreferencesKey("is_dark_mode")
+        val BATTERY_SAVER_ENABLED = booleanPreferencesKey("battery_saver_enabled")
+        val LARGE_FILE_THRESHOLD_MB = intPreferencesKey("large_file_threshold_mb")
+        val LAST_OPTIMIZATION_SCAN_EPOCH_MS = longPreferencesKey("last_optimization_scan_epoch_ms")
+        val LAST_RECLAIMABLE_BYTES = longPreferencesKey("last_reclaimable_bytes")
     }
 }

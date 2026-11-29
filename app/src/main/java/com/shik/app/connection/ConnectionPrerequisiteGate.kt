@@ -144,7 +144,7 @@ fun ConnectionPrerequisitePrompt(
             Surface(
                 modifier = Modifier.size(68.dp),
                 shape = CircleShape,
-                color = Color(0xFFE6F0FF)
+                color = ShikColors.SurfaceTint
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(

@@ -9,7 +9,7 @@ import javax.crypto.spec.SecretKeySpec
 
 /** Derives the ephemeral TCP-session key from the connection password and the QR nonce. */
 object TransferSessionCrypto {
-    private const val ITERATIONS = 180_000
+    private const val ITERATIONS = 60_000
     private const val KEY_BITS = 256
     private const val CLIENT_LABEL = "SHIK-TCP-v3-CLIENT"
     private const val SERVER_LABEL = "SHIK-TCP-v3-SERVER"

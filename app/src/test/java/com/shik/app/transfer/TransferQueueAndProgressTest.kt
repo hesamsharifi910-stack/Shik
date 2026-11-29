@@ -133,4 +133,52 @@ class TransferQueueAndProgressTest {
         assertEquals(2, TransferProgressStore.state.value.completedFiles)
         assertEquals(4000L, TransferProgressStore.state.value.transferredBytes)
     }
+
+    @Test
+    fun markPeerDisconnectedPreservesCompletedCancelsPendingAndMarksSessionInactive() {
+        TransferProgressStore.begin(TransferRole.RECEIVER, "Sender", TransferStatus.AUTHENTICATING)
+        TransferProgressStore.connected(PeerProfileInfo(name = "Sender"))
+        TransferProgressStore.upsertIncomingItem(
+            TransferItemProgress(
+                id = "done-1",
+                name = "photo.jpg",
+                wireType = "MEDIA",
+                totalBytes = 1000L,
+                transferredBytes = 1000L,
+                status = TransferItemStatus.COMPLETED,
+                direction = TransferDirection.INCOMING
+            )
+        )
+        TransferProgressStore.upsertIncomingItem(
+            TransferItemProgress(
+                id = "active-2",
+                name = "movie.mp4",
+                wireType = "MEDIA",
+                totalBytes = 5000L,
+                transferredBytes = 1000L,
+                status = TransferItemStatus.TRANSFERRING,
+                direction = TransferDirection.INCOMING
+            )
+        )
+
+        TransferProgressStore.markPeerDisconnected("Your friend has disconnected the connection!")
+        val current = TransferProgressStore.state.value
+        assertTrue(current.peerDisconnected)
+        assertFalse(current.isSessionActive)
+        assertEquals("Your friend has disconnected the connection!", current.message)
+        assertEquals(TransferItemStatus.COMPLETED, current.items[0].status)
+        assertEquals(TransferItemStatus.CANCELLED, current.items[1].status)
+    }
+
+    @Test
+    fun queueFindsEntriesByWireSeq() {
+        val items = SenderTransferQueue.initSession(
+            nonceBase64 = "nonce-seq",
+            initialPrepared = listOf(fakePrepared("first.bin", 512L))
+        )
+        val entry = SenderTransferQueue.pollNextQueued()!!
+        entry.wireSeq = 7
+        assertEquals(items[0].id, SenderTransferQueue.findEntryByWireSeq(7)?.id)
+        assertNull(SenderTransferQueue.findEntryByWireSeq(99))
+    }
 }
